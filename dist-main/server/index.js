@@ -9,14 +9,7 @@ const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const client_1 = require("@prisma/client");
 const app = (0, express_1.default)();
-// Para operações em lote (restore), usa conexão direta sem PgBouncer
-const db = new client_1.PrismaClient({
-    datasources: {
-        db: {
-            url: process.env.DIRECT_URL || process.env.DATABASE_URL,
-        },
-    },
-});
+const db = new client_1.PrismaClient();
 app.use((0, cors_1.default)({
     origin: process.env.CORS_ORIGIN ?? "*",
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
