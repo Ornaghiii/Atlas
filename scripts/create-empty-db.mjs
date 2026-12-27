@@ -8,25 +8,56 @@
  */
 
 import { execSync } from "child_process";
-import { existsSync, copyFileSync, rmSync } from "fs";
+import { existsSync, rmSync, writeFileSync, readFileSync, mkdirSync, copyFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
+import os from "os";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
 const emptyDb = join(root, "prisma", "empty.db");
 
-// Remove versão anterior para garantir que sai zerado
+// Remove versão anterior
 if (existsSync(emptyDb)) rmSync(emptyDb);
 
-// Aplica o schema num banco novo em prisma/empty.db
-execSync("npx prisma db push --skip-generate", {
-  cwd: root,
-  env: {
-    ...process.env,
-    DATABASE_URL: `file:${emptyDb}`,
-  },
-  stdio: "inherit",
-});
+// Diretório temporário SEM espaços no caminho (evita bug do Prisma CLI no Windows)
+const tmpDir = join(os.homedir(), ".atlas-build-tmp");
+mkdirSync(tmpDir, { recursive: true });
+const schemaTmpPath = join(tmpDir, "schema.prisma");
+const tmpDbPath = join(tmpDir, "empty.db");
 
-console.log(`✔ prisma/empty.db criado em ${emptyDb}`);
+// Remove banco temporário anterior se existir
+if (existsSync(tmpDbPath)) rmSync(tmpDbPath);
+
+// Lê schema PostgreSQL e converte para SQLite temporariamente
+const originalSchema = readFileSync(join(root, "prisma", "schema.prisma"), "utf-8");
+const sqliteSchema = originalSchema
+  .replace(/provider\s*=\s*"postgresql"/, 'provider = "sqlite"')
+  .replace(/\n\s*directUrl\s*=\s*env\("DIRECT_URL"\)/, "")
+  .replace(/url\s*=\s*env\("DATABASE_URL"\)/, 'url = env("DATABASE_URL")');
+
+writeFileSync(schemaTmpPath, sqliteSchema, "utf-8");
+
+let success = false;
+try {
+  execSync(`npx prisma db push --schema="${schemaTmpPath}" --skip-generate`, {
+    cwd: root,
+    env: {
+      ...process.env,
+      DATABASE_URL: `file:${tmpDbPath}`,
+      DIRECT_URL: `file:${tmpDbPath}`,
+    },
+    stdio: "inherit",
+  });
+  success = true;
+} catch (err) {
+  console.error("Erro ao criar empty.db:", err.message);
+  process.exit(1);
+} finally {
+  if (success && existsSync(tmpDbPath)) {
+    copyFileSync(tmpDbPath, emptyDb);
+    console.log(`✔ prisma/empty.db criado em ${emptyDb}`);
+  }
+  // Limpa temporários
+  try { rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+}
