@@ -5,7 +5,14 @@ import fs from "fs";
 import { PrismaClient } from "@prisma/client";
 
 const app = express();
-const db = new PrismaClient();
+// Para operações em lote (restore), usa conexão direta sem PgBouncer
+const db = new PrismaClient({
+  datasources: {
+    db: {
+      url: process.env.DIRECT_URL || process.env.DATABASE_URL,
+    },
+  },
+});
 app.use(cors({
   origin: process.env.CORS_ORIGIN ?? "*",
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
