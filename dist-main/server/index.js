@@ -10,7 +10,10 @@ const fs_1 = __importDefault(require("fs"));
 const client_1 = require("@prisma/client");
 const app = (0, express_1.default)();
 const db = new client_1.PrismaClient();
-app.use((0, cors_1.default)());
+app.use((0, cors_1.default)({
+    origin: process.env.CORS_ORIGIN ?? "*",
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+}));
 app.use(express_1.default.json({ limit: "2mb" }));
 const asNumber = (value) => Number(value ?? 0);
 // --- Sistema de XP ---
@@ -467,58 +470,9 @@ app.post("/api/restore", route(async (req, res) => {
     });
     res.json({ ok: true });
 }));
-/**
- * Lightweight self-migration: adds the `investedValue` column if it's
- * missing (e.g. an already-installed database created before this
- * column existed). Existing rows are backfilled with investedValue =
- * value, so lucro/prejuízo starts at zero until the user updates the
- * current value going forward — we have no way to know what was
- * actually invested historically, so this is the safest default.
- */
-async function ensureSchema() {
-    const assetColumns = await db.$queryRawUnsafe(`PRAGMA table_info(Asset)`);
-    const hasInvestedValue = assetColumns.some((c) => c.name === "investedValue");
-    if (!hasInvestedValue) {
-        console.log("[migration] adicionando coluna investedValue em Asset...");
-        await db.$executeRawUnsafe(`ALTER TABLE "Asset" ADD COLUMN "investedValue" REAL NOT NULL DEFAULT 0`);
-        await db.$executeRawUnsafe(`UPDATE "Asset" SET "investedValue" = "value"`);
-        console.log("[migration] concluída.");
-    }
-    const goalColumns = await db.$queryRawUnsafe(`PRAGMA table_info(Goal)`);
-    const hasAssetId = goalColumns.some((c) => c.name === "assetId");
-    if (!hasAssetId) {
-        console.log("[migration] adicionando coluna assetId em Goal...");
-        await db.$executeRawUnsafe(`ALTER TABLE "Goal" ADD COLUMN "assetId" TEXT`);
-        await db.$executeRawUnsafe(`CREATE UNIQUE INDEX "Goal_assetId_key" ON "Goal"("assetId")`);
-        console.log("[migration] concluída.");
-    }
-    // Colunas adicionadas para recorrência, parcelamento e orçamento
-    // Nota: Transaction é palavra reservada do SQLite — precisa de aspas duplas.
-    const txColumns = await db.$queryRawUnsafe(`PRAGMA table_info("Transaction")`);
-    const txColNames = new Set(txColumns.map((c) => c.name));
-    if (!txColNames.has("recurrent")) {
-        await db.$executeRawUnsafe(`ALTER TABLE "Transaction" ADD COLUMN "recurrent" INTEGER NOT NULL DEFAULT 0`);
-    }
-    if (!txColNames.has("installment")) {
-        await db.$executeRawUnsafe(`ALTER TABLE "Transaction" ADD COLUMN "installment" INTEGER`);
-    }
-    if (!txColNames.has("totalInstallments")) {
-        await db.$executeRawUnsafe(`ALTER TABLE "Transaction" ADD COLUMN "totalInstallments" INTEGER`);
-    }
-    if (!txColNames.has("installmentGroup")) {
-        await db.$executeRawUnsafe(`ALTER TABLE "Transaction" ADD COLUMN "installmentGroup" TEXT`);
-    }
-    // Tabela Budget (orçamento por categoria)
-    await db.$executeRawUnsafe(`
-    CREATE TABLE IF NOT EXISTS "Budget" (
-      "id" TEXT NOT NULL PRIMARY KEY,
-      "category" TEXT NOT NULL,
-      "limit" REAL NOT NULL,
-      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-      CONSTRAINT "Budget_category_key" UNIQUE ("category")
-    )
-  `);
-}
+// ---------------------------------------------------------------------------
+// Inicialização do servidor
+// ---------------------------------------------------------------------------
 // Serve the built frontend in production. When packaged, this compiled
 // file lives at dist-main/server/index.js, two levels below the app
 // root, where the Vite build output (dist/) also lives.
@@ -535,18 +489,13 @@ app.use((error, _, res, __) => {
     console.error(error);
     res.status(400).json({ error: "Não foi possível concluir esta operação." });
 });
-ensureSchema()
-    .catch((error) => {
-    console.error("[migration] falhou:", error);
-})
-    .finally(() => {
-    const server = app.listen(3333, () => console.log("Atlas API local em http://localhost:3333"));
-    server.on("error", (error) => {
-        if (error.code === "EADDRINUSE") {
-            console.error("A porta 3333 já está em uso por outro processo do Atlas que ficou aberto. " +
-                "Feche-o (Gerenciador de Tarefas > processos node.exe/Atlas.exe) e tente novamente.");
-            process.exit(1);
-        }
-        throw error;
-    });
+// Usa a PORT fornecida pelo Railway/ambiente, ou 3333 localmente
+const PORT = Number(process.env.PORT) || 3333;
+const server = app.listen(PORT, () => console.log(`Atlas API rodando na porta ${PORT}`));
+server.on("error", (error) => {
+    if (error.code === "EADDRINUSE") {
+        console.error(`A porta ${PORT} já está em uso. Feche o processo anterior e tente novamente.`);
+        process.exit(1);
+    }
+    throw error;
 });
