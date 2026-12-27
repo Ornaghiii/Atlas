@@ -329,13 +329,14 @@ app.get("/api/patrimony-history", async (_, res) => {
         netByMonth[key] = (netByMonth[key] ?? 0) + t.amount * sign;
     }
     // Reconstrói o histórico partindo do mês atual e voltando.
-    // Só exibe um ponto histórico se houve ao menos uma transação naquele mês
-    // — sem movimentação registrada, o valor daquele período é desconhecido
-    // e exibimos zero em vez de propagar o patrimônio atual para trás.
+    // Para saber o patrimônio no início de um mês M, pegamos o patrimônio
+    // no início do mês M+1 e subtraímos o saldo líquido do próprio mês M
+    // (o que entrou e saiu durante M). Se não houve transações em M, o ponto
+    // é desconhecido e exibimos zero.
     const data = new Array(5).fill(0);
-    data[4] = currentTotal; // mês atual = valor real
+    data[4] = currentTotal; // mês atual = valor real dos ativos
     for (let i = 3; i >= 0; i--) {
-        const m = months[i + 1];
+        const m = months[i]; // o próprio mês a reconstruir
         const key = `${m.year}-${m.month}`;
         if (!(key in netByMonth)) {
             // Nenhuma transação nesse mês: ponto desconhecido → zero

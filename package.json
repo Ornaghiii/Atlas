@@ -6,9 +6,12 @@
   "scripts": {
     "dev": "concurrently \"vite\" \"tsx server/index.ts\"",
     "build": "tsc -b && vite build",
+    "build:server": "tsc -p tsconfig.electron.json",
     "start": "tsx server/index.ts",
+    "start:prod": "node dist-main/server/index.js",
     "db:generate": "prisma generate",
     "db:push": "prisma db push",
+    "db:migrate": "prisma migrate deploy",
     "electron:dev": "concurrently \"tsc -p tsconfig.electron.json --watch\" \"electron .\"",
     "electron:build": "npm run build && npx prisma generate && node scripts/create-empty-db.mjs && tsc -p tsconfig.electron.json && electron-builder",
     "test": "vitest --run",

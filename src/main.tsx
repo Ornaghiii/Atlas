@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useState } from "react";
+﻿import React, { useContext, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -49,6 +49,8 @@ ChartJS.register(
   Filler,
   Tooltip,
 );
+
+const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3333";
 
 const currencyFormatter = new Intl.NumberFormat("pt-BR", {
   style: "currency",
@@ -435,14 +437,38 @@ function NotificationsPanel({
   );
 }
 
+// ---------------------------------------------------------------------------
+// Toast de confirmação não-bloqueante
+// ---------------------------------------------------------------------------
+function Toast({ message }: { message: string }) {
+  return (
+    <motion.div
+      className="toast"
+      initial={{ opacity: 0, y: 16, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 8, scale: 0.97 }}
+      transition={{ duration: 0.18 }}
+    >
+      {message}
+    </motion.div>
+  );
+}
+
 function App() {
   const [page, setPage] = useState("Visão geral");
   const [menu, setMenu] = useState(false);
   const [modal, setModal] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [dialogRequest, setDialogRequest] = useState<DialogRequest | null>(
-    null,
-  );
+  const [dialogRequest, setDialogRequest] = useState<DialogRequest | null>(null);
+
+  // ── Toast de confirmação não-bloqueante ───────────────────────────────────
+  const [toast, setToast] = useState<string | null>(null);
+  const toastTimer = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showToast = (message: string) => {
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    setToast(message);
+    toastTimer.current = setTimeout(() => setToast(null), 2500);
+  };
   const confirmDialog = (message: string): Promise<boolean> =>
     new Promise((resolve) => setDialogRequest({ message, kind: "confirm", resolve }));
   const notify = (message: string): Promise<void> =>
@@ -464,7 +490,7 @@ function App() {
   const [assetList, setAssetList] = useState<AssetItem[]>([]);
   const [goalList, setGoalList] = useState<GoalItem[]>([]);
   useEffect(() => {
-    fetch("http://localhost:3333/api/transactions")
+    fetch(`${API_URL}/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((items) => {
         setRecords(
@@ -485,7 +511,7 @@ function App() {
       .catch(() => undefined);
   }, []);
   const refreshSummary = () =>
-    fetch("http://localhost:3333/api/summary")
+    fetch(`${API_URL}/api/summary`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setSummary)
       .catch(() => undefined);
@@ -498,7 +524,7 @@ function App() {
   // com os mesmos dados neste mês — é idempotente, pode chamar toda
   // vez que o app abre sem risco de duplicar.
   const refreshTransactions = () =>
-    fetch("http://localhost:3333/api/transactions")
+    fetch(`${API_URL}/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((items: any[]) =>
         setRecords(
@@ -519,7 +545,7 @@ function App() {
       .catch(() => undefined);
 
   useEffect(() => {
-    fetch("http://localhost:3333/api/transactions/apply-recurrent", {
+    fetch(`${API_URL}/api/transactions/apply-recurrent`, {
       method: "POST",
     })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
@@ -532,7 +558,7 @@ function App() {
       .catch(() => undefined); // silencioso — não quebra se o backend ainda estiver subindo
   }, []);
   const refreshProfile = () =>
-    fetch("http://localhost:3333/api/profile")
+    fetch(`${API_URL}/api/profile`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setProfile)
       .catch(() => undefined);
@@ -556,7 +582,7 @@ function App() {
       if (cancelAll) {
         // Cancela a recorrência: PATCH recurrent = false no template
         try {
-          await fetch(`http://localhost:3333/api/transactions/${id}`, {
+          await fetch(`${API_URL}/api/transactions/${id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ recurrent: false }),
@@ -585,7 +611,7 @@ function App() {
     try {
       if (typeof id === "string") {
         const response = await fetch(
-          `http://localhost:3333/api/transactions/${id}`,
+          `${API_URL}/api/transactions/${id}`,
           { method: "DELETE" },
         );
         if (!response.ok && response.status !== 404) return;
@@ -601,7 +627,7 @@ function App() {
   ) => {
     try {
       const response = await fetch(
-        `http://localhost:3333/api/transactions/${id}`,
+        `${API_URL}/api/transactions/${id}`,
         {
           method: "PATCH",
           headers: { "Content-Type": "application/json" },
@@ -634,7 +660,7 @@ function App() {
     totalInstallments?: number;
   }) => {
     try {
-      const response = await fetch("http://localhost:3333/api/transactions", {
+      const response = await fetch(`${API_URL}/api/transactions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -652,6 +678,10 @@ function App() {
           ...record,
           id: saved.id,
           date: "Agora",
+          // Preserva a data ISO retornada pelo servidor para que filtros de
+          // data (ex: spentByCategory no BudgetPage) reconheçam o item
+          // imediatamente sem precisar reiniciar o app.
+          isoDate: saved.date ?? new Date().toISOString(),
           recurrent: saved.recurrent,
           installment: saved.installment,
           totalInstallments: saved.totalInstallments,
@@ -659,6 +689,7 @@ function App() {
         setRecords((current) => [newItem, ...current]);
         void refreshProfile();
         void refreshSummary();
+        showToast("Lançamento salvo ✓");
         return;
       }
     } catch {}
@@ -687,18 +718,18 @@ function App() {
       );
   }, [records]);
   const refreshGoals = () =>
-    fetch("http://localhost:3333/api/goals")
+    fetch(`${API_URL}/api/goals`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setGoalList)
       .catch(() => undefined);
   const refreshAssets = () =>
-    fetch("http://localhost:3333/api/assets")
+    fetch(`${API_URL}/api/assets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setAssetList)
       .catch(() => undefined);
   const [budgetList, setBudgetList] = useState<BudgetItem[]>([]);
   const refreshBudgets = () =>
-    fetch("http://localhost:3333/api/budgets")
+    fetch(`${API_URL}/api/budgets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setBudgetList)
       .catch(() => undefined);
@@ -710,7 +741,7 @@ function App() {
   const savingsRate = summary?.savingsRate ?? 38;
   const [chartData, setChartData] = useState<{ labels: string[]; data: number[] } | null>(null);
   useEffect(() => {
-    fetch("http://localhost:3333/api/patrimony-history")
+    fetch(`${API_URL}/api/patrimony-history`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setChartData)
       .catch(() => undefined);
@@ -731,6 +762,10 @@ function App() {
           fill: true,
           tension: 0.42,
           pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: "#b79cff",
+          pointHoverBorderColor: "#1e1b2a",
+          pointHoverBorderWidth: 2,
           borderWidth: 2.3,
         },
       ],
@@ -844,10 +879,13 @@ function App() {
             patrimonyChange={patrimonyChange}
             assetList={assetList}
             goalList={goalList}
+            records={records}
+            budgetList={budgetList}
             onGoals={() => setPage("Objetivos")}
+            onBudget={() => setPage("Orçamento")}
           />
         ) : page === "Perfil Financeiro" ? (
-          <Profile profile={profile} total={total} goalList={goalList} assetList={assetList} />
+          <Profile profile={profile} total={total} goalList={goalList} assetList={assetList} records={records} summary={summary} />
         ) : page === "Configurações" ? (
           <SettingsPage profile={profile} onSaved={setProfile} />
         ) : (
@@ -867,6 +905,7 @@ function App() {
             total={total}
             budgetList={budgetList}
             refreshBudgets={refreshBudgets}
+            showToast={showToast}
           />
         )}
       </main>
@@ -892,6 +931,9 @@ function App() {
           <ConfirmDialog request={dialogRequest} onRespond={respondDialog} />
         )}
       </AnimatePresence>
+      <AnimatePresence>
+        {toast && <Toast message={toast} />}
+      </AnimatePresence>
     </div>
     </DialogContext.Provider>
   );
@@ -908,7 +950,10 @@ function Dashboard({
   patrimonyChange,
   assetList,
   goalList,
+  records,
+  budgetList,
   onGoals,
+  onBudget,
 }: {
   total: number;
   invested: number;
@@ -920,8 +965,15 @@ function Dashboard({
   patrimonyChange: number | null;
   assetList: AssetItem[];
   goalList: GoalItem[];
+  records: RecordItem[];
+  budgetList: BudgetItem[];
   onGoals: () => void;
+  onBudget: () => void;
 }) {
+  const forecast = useMemo(
+    () => calculateMonthForecast(records, budgetList, cash),
+    [records, budgetList, cash],
+  );
   const investedShare = total ? Math.round((invested / total) * 1000) / 10 : 0;
   const displayAssets = assetList.length
     ? assetList.slice(0, 3).map((a, i) => ({
@@ -984,7 +1036,22 @@ function Dashboard({
               options={{
                 responsive: true,
                 maintainAspectRatio: false,
-                plugins: { tooltip: { enabled: false } },
+                interaction: { mode: "index", intersect: false },
+                plugins: {
+                  tooltip: {
+                    backgroundColor: "#1e1b2a",
+                    borderColor: "#3d3650",
+                    borderWidth: 1,
+                    titleColor: "#c8bfdf",
+                    bodyColor: "#a09ab0",
+                    padding: 10,
+                    callbacks: {
+                      label: (ctx) =>
+                        `  Patrimônio: ${money.format(ctx.parsed.y ?? 0)}`,
+                    },
+                  },
+                  legend: { display: false },
+                },
                 scales: {
                   x: {
                     grid: { display: false },
@@ -1062,6 +1129,65 @@ function Dashboard({
           icon={<ArrowUpRight />}
           tone="green"
         />
+      </section>
+      <section className="panel forecast-panel">
+        <div className="forecast-heading">
+          <div className="forecast-heading-icon"><CalendarDays size={18} /></div>
+          <div>
+            <p className="eyebrow">PREVISÃO ATÉ {forecast.monthEndLabel}</p>
+            <h2>Como o mês deve fechar</h2>
+          </div>
+          <button className="forecast-link" onClick={onBudget}>
+            Ver orçamento <ChevronRight size={15} />
+          </button>
+        </div>
+        <div className="forecast-totals">
+          <div>
+            <span>Despesas previstas</span>
+            <strong>{money.format(forecast.projectedExpenses)}</strong>
+            <small>realizadas + parcelas + recorrências</small>
+          </div>
+          <div className="forecast-balance">
+            <span>Saldo estimado no fim do mês</span>
+            <strong className={forecast.projectedBalance < 0 ? "negative" : "positive"}>
+              {money.format(forecast.projectedBalance)}
+            </strong>
+            <small>considera também receitas e aportes futuros</small>
+          </div>
+        </div>
+        {forecast.budgets.length > 0 ? (
+          <div className="forecast-budgets">
+            {forecast.budgets.slice(0, 3).map((item) => {
+              const pct = item.limit > 0 ? (item.projected / item.limit) * 100 : 0;
+              const state = pct >= 100 ? "over" : pct >= 80 ? "warn" : "";
+              return (
+                <div className="forecast-budget" key={item.category}>
+                  <div>
+                    <span>{item.category}</span>
+                    <small>
+                      {money.format(item.projected)} / {money.format(item.limit)}
+                    </small>
+                  </div>
+                  <div className="forecast-budget-bar">
+                    <i className={state} style={{ width: `${Math.min(100, pct)}%` }} />
+                  </div>
+                </div>
+              );
+            })}
+            {forecast.budgets.length > 3 && (
+              <button className="forecast-more" onClick={onBudget}>
+                +{forecast.budgets.length - 3} categorias no orçamento
+              </button>
+            )}
+          </div>
+        ) : (
+          <p className="forecast-empty">
+            Adicione limites na página Orçamento para acompanhar a previsão por categoria.
+          </p>
+        )}
+        <p className="forecast-footnote">
+          Estimativa baseada nos lançamentos registrados. Gastos variáveis podem alterar o resultado.
+        </p>
       </section>
       <section className="two-columns">
         <div className="panel allocation">
@@ -1191,6 +1317,106 @@ type RecordItem = {
   totalInstallments?: number | null;
 };
 type BudgetItem = { id: string; category: string; limit: number };
+type MonthForecast = {
+  monthEndLabel: string;
+  projectedExpenses: number;
+  projectedBalance: number;
+  categoryTotals: Record<string, number>;
+  budgets: Array<{ category: string; projected: number; limit: number }>;
+};
+
+function calculateMonthForecast(
+  records: RecordItem[],
+  budgetList: BudgetItem[],
+  currentBalance: number,
+): MonthForecast {
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+  const todayEnd = new Date(now);
+  todayEnd.setHours(23, 59, 59, 999);
+  const expensesByCategory: Record<string, number> = {};
+  let projectedExpenses = 0;
+  let futureNet = 0;
+
+  const dateFor = (record: RecordItem): Date | null => {
+    if (record.isoDate) {
+      const date = new Date(record.isoDate);
+      return Number.isNaN(date.getTime()) ? null : date;
+    }
+    const parts = record.date.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!parts) return record.date === "Agora" ? new Date() : null;
+    return new Date(Number(parts[3]), Number(parts[2]) - 1, Number(parts[1]));
+  };
+  const inThisMonth = (date: Date) => date >= monthStart && date <= monthEnd;
+  const addExpense = (category: string, amount: number) => {
+    projectedExpenses += amount;
+    expensesByCategory[category] = (expensesByCategory[category] ?? 0) + amount;
+  };
+
+  for (const record of records) {
+    const date = dateFor(record);
+    if (!date || !inThisMonth(date)) continue;
+    if (record.type === "Despesa") {
+      if (date <= todayEnd) addExpense(record.category, record.amount);
+      else {
+        addExpense(record.category, record.amount);
+        futureNet -= record.amount;
+      }
+    } else if (date > todayEnd) {
+      futureNet += ["Receita", "Resgate"].includes(record.type)
+        ? record.amount
+        : -record.amount;
+    }
+  }
+
+  // Recorrências funcionam como modelos. Se a ocorrência deste mês ainda
+  // não existe, inclui uma ocorrência prevista para o fechamento mensal.
+  for (const recurring of records.filter(
+    (record) => record.recurrent && record.type === "Despesa",
+  )) {
+    const templateDate = dateFor(recurring);
+    if (!templateDate || templateDate > monthEnd) continue;
+    const hasOccurrence = records.some((record) => {
+      const date = dateFor(record);
+      return Boolean(
+        date &&
+        inThisMonth(date) &&
+        record.type === recurring.type &&
+        record.category === recurring.category &&
+        record.amount === recurring.amount &&
+        record.title === recurring.title,
+      );
+    });
+    if (hasOccurrence) continue;
+
+    addExpense(recurring.category, recurring.amount);
+    futureNet -= recurring.amount;
+  }
+
+  const budgets = budgetList
+    .map((budget) => ({
+      category: budget.category,
+      projected: expensesByCategory[budget.category] ?? 0,
+      limit: budget.limit,
+    }))
+    .sort((a, b) => b.projected / b.limit - a.projected / a.limit);
+
+  return {
+    monthEndLabel: new Intl.DateTimeFormat("pt-BR", {
+      day: "2-digit",
+      month: "short",
+    })
+      .format(monthEnd)
+      .replace(".", "")
+      .toUpperCase(),
+    projectedExpenses,
+    projectedBalance: currentBalance + futureNet,
+    categoryTotals: expensesByCategory,
+    budgets,
+  };
+}
+
 function Workspace({
   page,
   records,
@@ -1207,6 +1433,7 @@ function Workspace({
   total,
   budgetList,
   refreshBudgets,
+  showToast,
 }: {
   page: string;
   records: RecordItem[];
@@ -1230,15 +1457,108 @@ function Workspace({
   total: number;
   budgetList: BudgetItem[];
   refreshBudgets: () => void;
+  showToast: (message: string) => void;
 }) {
   const relevant =
     page === "Receitas" ? "Receita" : page === "Despesas" ? "Despesa" : "";
   const [tab, setTab] = useState(relevant || "Todos");
   const [editingRecord, setEditingRecord] = useState<RecordItem | null>(null);
+  // Período de filtro: "1" = mês atual, "3" = últimos 3 meses, "6" = últimos 6 meses
+  const [period, setPeriod] = useState<"1" | "3" | "6">("1");
+  const [search, setSearch] = useState("");
   useEffect(() => setTab(relevant || "Todos"), [relevant]);
-  const monthLabel = new Date()
-    .toLocaleDateString("pt-BR", { month: "long", year: "numeric" })
-    .toUpperCase();
+  // Limpa a busca ao trocar de página
+  useEffect(() => setSearch(""), [page]);
+
+  const now = new Date();
+
+  // Calcula o início do período selecionado
+  const periodStart = useMemo(() => {
+    const d = new Date(now.getFullYear(), now.getMonth() - (Number(period) - 1), 1);
+    return d;
+  }, [period]);
+
+  const periodLabel = useMemo(() => {
+    if (period === "1")
+      return new Date().toLocaleDateString("pt-BR", { month: "long", year: "numeric" }).toUpperCase();
+    if (period === "3") return "ÚLTIMOS 3 MESES";
+    return "ÚLTIMOS 6 MESES";
+  }, [period]);
+
+  // Normaliza texto para busca (remove acentos, lowercase)
+  const normalize = (s: string) =>
+    s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+  const searchTerm = normalize(search.trim());
+
+  // Records filtrados pelo período selecionado (e que não sejam futuros)
+  const periodRecords = useMemo(() => {
+    const todayEnd = new Date(now);
+    todayEnd.setHours(23, 59, 59, 999);
+    return records.filter((r) => {
+      let d: Date;
+      if (r.isoDate) {
+        d = new Date(r.isoDate);
+      } else if (r.date === "Agora" || !r.date.includes("/")) {
+        d = new Date();
+      } else {
+        const [dd, mm, yyyy] = r.date.split("/");
+        d = new Date(Number(yyyy), Number(mm) - 1, Number(dd));
+      }
+      return d >= periodStart && d <= todayEnd;
+    });
+  }, [records, periodStart]);
+
+  // Aplica filtro de tipo + busca por texto sobre o pool de período (ou todos os records quando há busca)
+  const visibleRecords = useMemo(() => {
+    // Quando há busca ativa, ignora o filtro de período para não perder resultados históricos
+    const pool = searchTerm ? records : periodRecords;
+    return pool.filter((r) => {
+      if (tab !== "Todos" && r.type !== relevant) return false;
+      if (!searchTerm) return true;
+      return (
+        normalize(r.title).includes(searchTerm) ||
+        normalize(r.category).includes(searchTerm)
+      );
+    });
+  }, [periodRecords, records, tab, relevant, searchTerm]);
+
+  // Agrupa os lançamentos visíveis por data para exibição
+  const groupedRecords = useMemo(() => {
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+
+    const dateLabel = (r: RecordItem): string => {
+      let d: Date;
+      if (r.isoDate) {
+        d = new Date(r.isoDate);
+      } else if (r.date === "Agora" || !r.date.includes("/")) {
+        d = new Date();
+      } else {
+        const [dd, mm, yyyy] = r.date.split("/");
+        d = new Date(Number(yyyy), Number(mm) - 1, Number(dd));
+      }
+      d.setHours(0, 0, 0, 0);
+      if (d.getTime() === today.getTime()) return "Hoje";
+      if (d.getTime() === yesterday.getTime()) return "Ontem";
+      return d.toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: d.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
+    };
+
+    const groups: { label: string; items: RecordItem[] }[] = [];
+    const seen = new Map<string, RecordItem[]>();
+    for (const r of visibleRecords) {
+      const label = dateLabel(r);
+      if (!seen.has(label)) {
+        seen.set(label, []);
+        groups.push({ label, items: seen.get(label)! });
+      }
+      seen.get(label)!.push(r);
+    }
+    return groups;
+  }, [visibleRecords]);
+
   if (relevant)
     return (
       <motion.div
@@ -1248,20 +1568,12 @@ function Workspace({
       >
         <section className="summary-strip">
           <div>
-            <p className="eyebrow">{monthLabel}</p>
-            <h2>{relevant === "Receita" ? "Entradas" : "Saídas"} do mês</h2>
+            <p className="eyebrow">{searchTerm ? "BUSCA" : periodLabel}</p>
+            <h2>{relevant === "Receita" ? "Entradas" : "Saídas"}</h2>
             <strong>
               {money.format(
-                records
-                  .filter((r) => {
-                    if (r.type !== relevant) return false;
-                    // Só conta transações do mês atual e não futuras
-                    if (!r.isoDate) return true;
-                    const d = new Date(r.isoDate);
-                    const now = new Date();
-                    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-                    return d >= monthStart && d <= now;
-                  })
+                visibleRecords
+                  .filter((r) => r.type === relevant)
                   .reduce((s, r) => s + r.amount, 0),
               )}
             </strong>
@@ -1283,31 +1595,86 @@ function Workspace({
               <p className="eyebrow">SEU HISTÓRICO</p>
               <h2>Lançamentos</h2>
             </div>
-            <div className="tabs">
-              <button
-                className={tab === "Todos" ? "selected" : ""}
-                onClick={() => setTab("Todos")}
-              >
-                Todos
-              </button>
-              <button
-                className={tab === relevant ? "selected" : ""}
-                onClick={() => setTab(relevant)}
-              >
-                {page}
-              </button>
+            <div className="ledger-controls">
+              <div className="tabs">
+                <button
+                  className={tab === "Todos" ? "selected" : ""}
+                  onClick={() => setTab("Todos")}
+                >
+                  Todos
+                </button>
+                <button
+                  className={tab === relevant ? "selected" : ""}
+                  onClick={() => setTab(relevant)}
+                >
+                  {page}
+                </button>
+              </div>
+              {!searchTerm && (
+                <div className="tabs">
+                  <button
+                    className={period === "1" ? "selected" : ""}
+                    onClick={() => setPeriod("1")}
+                  >
+                    Este mês
+                  </button>
+                  <button
+                    className={period === "3" ? "selected" : ""}
+                    onClick={() => setPeriod("3")}
+                  >
+                    3 meses
+                  </button>
+                  <button
+                    className={period === "6" ? "selected" : ""}
+                    onClick={() => setPeriod("6")}
+                  >
+                    6 meses
+                  </button>
+                </div>
+              )}
             </div>
           </div>
-          {records
-            .filter((r) => tab === "Todos" || r.type === relevant)
-            .map((r) => (
-              <RecordRow
-                key={r.id}
-                record={r}
-                onDelete={onDelete}
-                onEdit={setEditingRecord}
-              />
-            ))}
+
+          {/* Campo de busca */}
+          <div className="ledger-search-wrap">
+            <input
+              className="ledger-search"
+              type="text"
+              placeholder="Buscar por descrição ou categoria…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            {search && (
+              <button className="ledger-search-clear" onClick={() => setSearch("")} aria-label="Limpar busca">
+                <X size={13} />
+              </button>
+            )}
+          </div>
+
+          {/* Lançamentos agrupados por data */}
+          {groupedRecords.length > 0 ? (
+            groupedRecords.map((group) => (
+              <div key={group.label}>
+                <div className="ledger-date-divider">
+                  <span>{group.label}</span>
+                </div>
+                {group.items.map((r) => (
+                  <RecordRow
+                    key={r.id}
+                    record={r}
+                    onDelete={onDelete}
+                    onEdit={setEditingRecord}
+                  />
+                ))}
+              </div>
+            ))
+          ) : (
+            <p style={{ color: "#77738b", fontSize: 13, textAlign: "center", padding: "24px 0" }}>
+              {searchTerm
+                ? `Nenhum lançamento encontrado para "${search}".`
+                : "Nenhum lançamento no período selecionado."}
+            </p>
+          )}
         </section>
         <AnimatePresence>
           {editingRecord && (
@@ -1332,20 +1699,22 @@ function Workspace({
         availableBalance={availableBalance}
         addTransaction={addTransaction}
         onXpGained={refreshProfile}
+        showToast={showToast}
       />
     );
   if (page === "Objetivos")
     return (
-      <GoalsPage items={goalList} refresh={refreshGoals} assetList={assetList} onXpGained={refreshProfile} />
+      <GoalsPage items={goalList} refresh={refreshGoals} assetList={assetList} onXpGained={refreshProfile} showToast={showToast} />
     );
   if (page === "Simulações") return <Simulator initialPatrimony={total} />;
-  if (page === "Cronograma") return <Timeline />;
+  if (page === "Cronograma") return <Timeline records={records} />;
   if (page === "Orçamento")
     return (
       <BudgetPage
         budgetList={budgetList}
         refresh={refreshBudgets}
         records={records}
+        showToast={showToast}
       />
     );
   if (page === "Estatísticas") return <Stats records={records} />;
@@ -1431,6 +1800,7 @@ function AssetPage({
   availableBalance,
   addTransaction,
   onXpGained,
+  showToast,
 }: {
   page: string;
   items: AssetItem[];
@@ -1443,6 +1813,7 @@ function AssetPage({
     amount: number;
   }) => void;
   onXpGained?: () => void;
+  showToast?: (message: string) => void;
 }) {
   const { confirmDialog } = useDialog();
   const [adding, setAdding] = useState(false);
@@ -1455,10 +1826,12 @@ function AssetPage({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [amount, setAmount] = useState("");
   const [newValue, setNewValue] = useState("");
+  const [editingAsset, setEditingAsset] = useState<AssetItem | null>(null);
+  const [sortByValue, setSortByValue] = useState(false);
   const save = async () => {
     const amount = Number(value.replace(",", "."));
     if (!name || !Number.isFinite(amount) || amount < 0) return;
-    const response = await fetch("http://localhost:3333/api/assets", {
+    const response = await fetch(`${API_URL}/api/assets`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1471,6 +1844,7 @@ function AssetPage({
     if (response.ok) {
       refresh();
       onXpGained?.();
+      showToast?.("Ativo salvo ✓");
       setAdding(false);
       setName("");
       setValue("");
@@ -1479,7 +1853,7 @@ function AssetPage({
   };
   const remove = async (id: string) => {
     if (!(await confirmDialog("Excluir este ativo?"))) return;
-    await fetch(`http://localhost:3333/api/assets/${id}`, { method: "DELETE" });
+    await fetch(`${API_URL}/api/assets/${id}`, { method: "DELETE" });
     refresh();
   };
   const contribute = async (item: AssetItem) => {
@@ -1493,7 +1867,7 @@ function AssetPage({
     )
       return;
     const response = await fetch(
-      `http://localhost:3333/api/assets/${item.id}`,
+      `${API_URL}/api/assets/${item.id}`,
       {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -1511,6 +1885,7 @@ function AssetPage({
         amount: value,
       });
       refresh();
+      showToast?.("Aporte registrado ✓");
       setContributingId(null);
       setAmount("");
     }
@@ -1519,7 +1894,7 @@ function AssetPage({
     const value = Number(amount.replace(",", "."));
     if (!value || value <= 0 || value > item.value) return;
     const response = await fetch(
-      `http://localhost:3333/api/assets/${item.id}`,
+      `${API_URL}/api/assets/${item.id}`,
       {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -1537,6 +1912,7 @@ function AssetPage({
         amount: value,
       });
       refresh();
+      showToast?.("Resgate registrado ✓");
       setWithdrawingId(null);
       setAmount("");
     }
@@ -1548,7 +1924,7 @@ function AssetPage({
     // transação. Lucro/prejuízo e rentabilidade são recalculados na hora
     // a partir do value/investedValue já retornados pelo refresh().
     const response = await fetch(
-      `http://localhost:3333/api/assets/${item.id}`,
+      `${API_URL}/api/assets/${item.id}`,
       {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -1557,6 +1933,7 @@ function AssetPage({
     );
     if (response.ok) {
       refresh();
+      showToast?.("Saldo atualizado ✓");
       setUpdatingId(null);
       setNewValue("");
     }
@@ -1564,7 +1941,29 @@ function AssetPage({
   const gain = (item: AssetItem) => item.value - item.investedValue;
   const gainPct = (item: AssetItem) =>
     item.investedValue > 0 ? (gain(item) / item.investedValue) * 100 : 0;
+  const updateAsset = async (patch: { name: string; category: string; institution: string; yieldRate: number | null }) => {
+    if (!editingAsset) return;
+    const response = await fetch(`${API_URL}/api/assets/${editingAsset.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: patch.name,
+        category: patch.category,
+        institution: patch.institution || null,
+        yieldRate: patch.yieldRate,
+      }),
+    });
+    if (response.ok) {
+      refresh();
+      showToast?.("Ativo atualizado ✓");
+      setEditingAsset(null);
+    }
+  };
   const total = items.reduce((sum, item) => sum + item.value, 0);
+  // Ordena os itens localmente conforme o toggle
+  const sortedItems = sortByValue
+    ? [...items].sort((a, b) => b.value - a.value)
+    : items;
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
@@ -1635,6 +2034,20 @@ function AssetPage({
             <p className="eyebrow">ALOCADO PARA O FUTURO</p>
             <h2>Seus ativos</h2>
           </div>
+          <div className="tabs">
+            <button
+              className={!sortByValue ? "selected" : ""}
+              onClick={() => setSortByValue(false)}
+            >
+              Mais recentes
+            </button>
+            <button
+              className={sortByValue ? "selected" : ""}
+              onClick={() => setSortByValue(true)}
+            >
+              Maior valor
+            </button>
+          </div>
         </div>
         {items.length === 0 ? (
           <p className="empty-state">
@@ -1642,7 +2055,7 @@ function AssetPage({
             saldo em conta.
           </p>
         ) : (
-          items.map((item) => (
+          sortedItems.map((item) => (
             <div
               className="record-row"
               key={item.id}
@@ -1785,6 +2198,13 @@ function AssetPage({
                   >
                     <RefreshCw size={15} /> Atualizar saldo
                   </button>
+                  <button
+                    className="edit-button"
+                    aria-label="Editar ativo"
+                    onClick={() => setEditingAsset(item)}
+                  >
+                    <Pencil size={15} />
+                  </button>
                 </div>
               )}
               <button className="delete-button" onClick={() => remove(item.id)}>
@@ -1794,6 +2214,15 @@ function AssetPage({
           ))
         )}
       </section>
+      <AnimatePresence>
+        {editingAsset && (
+          <EditAssetModal
+            asset={editingAsset}
+            close={() => setEditingAsset(null)}
+            save={updateAsset}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }
@@ -1802,11 +2231,13 @@ function GoalsPage({
   refresh,
   assetList,
   onXpGained,
+  showToast,
 }: {
   items: GoalItem[];
   refresh: () => void;
   assetList: AssetItem[];
   onXpGained?: () => void;
+  showToast?: (message: string) => void;
 }) {
   const { confirmDialog, notify } = useDialog();
   const [adding, setAdding] = useState(false);
@@ -1816,6 +2247,7 @@ function GoalsPage({
   const [priority, setPriority] = useState("Média");
   const [deadline, setDeadline] = useState("");
   const [linkedAssetId, setLinkedAssetId] = useState("");
+  const [editingGoal, setEditingGoal] = useState<GoalItem | null>(null);
   // Investimentos já vinculados a algum objetivo não podem ser
   // escolhidos de novo em outro objetivo (vínculo é 1 para 1).
   const linkedAssetIds = new Set(
@@ -1824,7 +2256,7 @@ function GoalsPage({
   const save = async () => {
     const value = Number(target.replace(",", "."));
     if (!name || !value) return;
-    const response = await fetch("http://localhost:3333/api/goals", {
+    const response = await fetch(`${API_URL}/api/goals`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1839,6 +2271,7 @@ function GoalsPage({
     if (response.ok) {
       refresh();
       onXpGained?.();
+      showToast?.("Objetivo salvo ✓");
       setAdding(false);
       setName("");
       setTarget("");
@@ -1852,11 +2285,11 @@ function GoalsPage({
   };
   const remove = async (id: string) => {
     if (!(await confirmDialog("Excluir este objetivo?"))) return;
-    await fetch(`http://localhost:3333/api/goals/${id}`, { method: "DELETE" });
+    await fetch(`${API_URL}/api/goals/${id}`, { method: "DELETE" });
     refresh();
   };
   const updatePriority = async (item: GoalItem, nextPriority: string) => {
-    const response = await fetch(`http://localhost:3333/api/goals/${item.id}`, {
+    const response = await fetch(`${API_URL}/api/goals/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ priority: nextPriority }),
@@ -1864,7 +2297,7 @@ function GoalsPage({
     if (response.ok) refresh();
   };
   const updateLinkedAsset = async (item: GoalItem, nextAssetId: string) => {
-    const response = await fetch(`http://localhost:3333/api/goals/${item.id}`, {
+    const response = await fetch(`${API_URL}/api/goals/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ assetId: nextAssetId || null }),
@@ -1874,6 +2307,27 @@ function GoalsPage({
     } else {
       const body = await response.json().catch(() => null);
       await notify(body?.error || "Não foi possível vincular esse investimento.");
+    }
+  };
+  const updateGoal = async (patch: { name: string; category: string; target: number; deadline: string | null }) => {
+    if (!editingGoal) return;
+    const response = await fetch(`${API_URL}/api/goals/${editingGoal.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: patch.name,
+        category: patch.category,
+        target: patch.target,
+        deadline: patch.deadline || null,
+      }),
+    });
+    if (response.ok) {
+      refresh();
+      showToast?.("Objetivo atualizado ✓");
+      setEditingGoal(null);
+    } else {
+      const body = await response.json().catch(() => null);
+      await notify(body?.error || "Não foi possível atualizar o objetivo.");
     }
   };
   return (
@@ -1967,12 +2421,21 @@ function GoalsPage({
             <article className="goal-card" key={item.id}>
               <div>
                 <span className="goal-emoji">{goalEmoji(item.category)}</span>
-                <button
-                  className="delete-button"
-                  onClick={() => remove(item.id)}
-                >
-                  <Trash2 size={16} />
-                </button>
+                <div style={{ display: "flex", gap: 4 }}>
+                  <button
+                    className="edit-button"
+                    aria-label="Editar objetivo"
+                    onClick={() => setEditingGoal(item)}
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    className="delete-button"
+                    onClick={() => remove(item.id)}
+                  >
+                    <Trash2 size={16} />
+                  </button>
+                </div>
               </div>
               <h2>{item.name}</h2>
               <p className="goal-meta">
@@ -2012,6 +2475,11 @@ function GoalsPage({
               <b>
                 {money.format(current)} <em>de {money.format(item.target)}</em>
               </b>
+              {!item.assetId && !completed && (
+                <p className="goal-no-asset-hint">
+                  💡 Vincule um investimento para acompanhar o progresso automaticamente.
+                </p>
+              )}
             </article>
           );
         };
@@ -2047,27 +2515,39 @@ function GoalsPage({
           </>
         );
       })()}
+      <AnimatePresence>
+        {editingGoal && (
+          <EditGoalModal
+            goal={editingGoal}
+            close={() => setEditingGoal(null)}
+            save={updateGoal}
+          />
+        )}
+      </AnimatePresence>
     </motion.div>
   );
 }
 function Simulator({ initialPatrimony }: { initialPatrimony: number }) {
   // --- inputs ---
   const [initial, setInitial] = useState(initialPatrimony || 0);
+  useEffect(() => { setInitial(initialPatrimony || 0); }, [initialPatrimony]);
 
-  // Sincroniza o valor inicial quando o patrimônio real chegar da API
-  // (na primeira renderização pode ser 0 ou o fallback; quando a API
-  // responde o componente recebe o valor real e atualiza o slider)
-  useEffect(() => {
-    setInitial(initialPatrimony || 0);
-  }, [initialPatrimony]);
-  const [monthly, setMonthly] = useState(1500);
-  const [rate, setRate] = useState(10);
-  const [years, setYears] = useState(10);
+  const [monthly, setMonthly]       = useState(1500);
+  const [rate, setRate]             = useState(10);
+  const [years, setYears]           = useState(10);
   const [altMonthly, setAltMonthly] = useState(2000);
 
+  // FIRE inputs
+  const [fireIncome, setFireIncome]     = useState(5000);   // renda mensal desejada
+  const [fireRate, setFireRate]         = useState(4);       // taxa de retirada segura (%)
+
+  // Patrimônio necessário para independência financeira
+  const fireGoal = useMemo(
+    () => Math.round((fireIncome * 12) / (fireRate / 100)),
+    [fireIncome, fireRate],
+  );
+
   // Juros compostos com aportes mensais (FV exata)
-  // FV = PV*(1+r)^n + PMT * [((1+r)^n - 1) / r]
-  // onde r = taxa mensal = (1 + rate/100)^(1/12) - 1
   const calcFV = (pv: number, pmt: number, annualRate: number, totalYears: number) => {
     const r = Math.pow(1 + annualRate / 100, 1 / 12) - 1;
     const n = totalYears * 12;
@@ -2075,26 +2555,43 @@ function Simulator({ initialPatrimony }: { initialPatrimony: number }) {
     return pv * Math.pow(1 + r, n) + pmt * ((Math.pow(1 + r, n) - 1) / r);
   };
 
-  // Série ano a ano para o gráfico
+  // Série ano a ano para o gráfico (até 30 anos, para o FIRE poder olhar além do slider)
+  const maxYears = 50;
   const series = useMemo(() => {
     const pts: { year: number; value: number; alt: number }[] = [];
     for (let y = 0; y <= years; y++) {
       pts.push({
         year: new Date().getFullYear() + y,
         value: Math.round(calcFV(initial, monthly, rate, y)),
-        alt: Math.round(calcFV(initial, altMonthly, rate, y)),
+        alt:   Math.round(calcFV(initial, altMonthly, rate, y)),
       });
     }
     return pts;
   }, [initial, monthly, rate, years, altMonthly]);
 
-  const finalValue = series[series.length - 1]?.value ?? 0;
-  const altFinalValue = series[series.length - 1]?.alt ?? 0;
+  // Anos necessários para atingir o fireGoal com os inputs atuais
+  const fireYearsNeeded = useMemo(() => {
+    if (initial >= fireGoal) return 0;
+    for (let y = 1; y <= maxYears; y++) {
+      if (calcFV(initial, monthly, rate, y) >= fireGoal) return y;
+    }
+    return null; // não atinge em 50 anos
+  }, [initial, monthly, rate, fireGoal]);
+
+  // Progresso atual em relação ao fireGoal
+  const fireProgress = fireGoal > 0 ? Math.min(100, Math.round((initial / fireGoal) * 100)) : 0;
+
+  const finalValue       = series[series.length - 1]?.value ?? 0;
+  const altFinalValue    = series[series.length - 1]?.alt   ?? 0;
   const totalContributed = initial + monthly * 12 * years;
-  const totalGain = finalValue - totalContributed;
-  const contributedPct = finalValue > 0 ? Math.round((totalContributed / finalValue) * 100) : 0;
-  const gainPct = 100 - contributedPct;
-  const diff = altFinalValue - finalValue;
+  const totalGain        = finalValue - totalContributed;
+  const contributedPct   = finalValue > 0 ? Math.round((totalContributed / finalValue) * 100) : 0;
+  const gainPct          = 100 - contributedPct;
+  const diff             = altFinalValue - finalValue;
+
+  // Renda passiva mensal que o patrimônio projetado geraria
+  const passiveIncome = Math.round((finalValue * (fireRate / 100)) / 12);
+  const fireReached   = finalValue >= fireGoal;
 
   const chartData = useMemo(() => ({
     labels: series.map((p) => String(p.year)),
@@ -2320,21 +2817,116 @@ function Simulator({ initialPatrimony }: { initialPatrimony: number }) {
             </div>
           </div>
         </section>
+
+        {/* ── Painel FIRE ── */}
+        <section className={`panel sim-fire-panel${fireReached ? " fire-reached" : ""}`}>
+          <div className="sim-fire-header">
+            <div>
+              <p className="eyebrow">INDEPENDÊNCIA FINANCEIRA</p>
+              <h2>Calculadora FIRE</h2>
+            </div>
+            <span className="sim-fire-badge">
+              {fireReached ? "🏁 Meta atingida no prazo!" : "🔥 FIRE"}
+            </span>
+          </div>
+          <p className="sim-fire-hint">
+            A regra dos 4% diz que você pode retirar 4% do patrimônio por ano indefinidamente sem esgotá-lo. Ajuste a taxa conforme sua tolerância ao risco.
+          </p>
+
+          {/* Inputs FIRE */}
+          <label>
+            Renda mensal desejada
+            <output>{money.format(fireIncome)}</output>
+            <input
+              type="range" min="500" max="50000" step="500"
+              value={fireIncome}
+              onChange={(e) => setFireIncome(+e.target.value)}
+            />
+          </label>
+
+          <div className="sim-fire-rate-row">
+            <span>Taxa de retirada segura</span>
+            <div className="tabs">
+              {([3, 4, 5] as const).map((r) => (
+                <button
+                  key={r}
+                  className={fireRate === r ? "selected" : ""}
+                  onClick={() => setFireRate(r)}
+                >
+                  {r}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Meta FIRE */}
+          <div className="sim-fire-goal-row">
+            <div className="sim-fire-goal-item">
+              <span>Patrimônio necessário</span>
+              <b>{money.format(fireGoal)}</b>
+            </div>
+            <div className="sim-fire-goal-item">
+              <span>Renda passiva no prazo</span>
+              <b className={passiveIncome >= fireIncome ? "up" : ""}>
+                {money.format(passiveIncome)}/mês
+              </b>
+            </div>
+          </div>
+
+          {/* Barra de progresso */}
+          <div className="sim-fire-progress-wrap">
+            <div className="sim-fire-progress-bar">
+              <div
+                className="sim-fire-progress-fill"
+                style={{ width: `${fireProgress}%` }}
+              />
+              {/* Marcador do patrimônio projetado */}
+              {finalValue > initial && (
+                <div
+                  className="sim-fire-progress-projected"
+                  style={{
+                    left: `${Math.min(100, Math.round((finalValue / fireGoal) * 100))}%`,
+                  }}
+                  title={`Projetado: ${money.format(finalValue)}`}
+                />
+              )}
+            </div>
+            <div className="sim-fire-progress-labels">
+              <span>{money.format(initial)}</span>
+              <span>{money.format(fireGoal)}</span>
+            </div>
+          </div>
+
+          {/* Tempo até FIRE */}
+          <div className={`sim-fire-eta${fireReached ? " reached" : ""}`}>
+            {fireYearsNeeded === 0 ? (
+              <span>✓ Patrimônio atual já cobre a meta!</span>
+            ) : fireYearsNeeded !== null ? (
+              <span>
+                Meta atingível em <b>{fireYearsNeeded} {fireYearsNeeded === 1 ? "ano" : "anos"}</b>
+                {" "}com os aportes atuais
+                {fireReached && <em> — dentro do prazo simulado ✓</em>}
+              </span>
+            ) : (
+              <span>Aumente os aportes ou o prazo — meta não atingível em 50 anos com a configuração atual.</span>
+            )}
+          </div>
+        </section>
       </div>
     </motion.div>
   );
 }
-function Timeline() {
+function Timeline({ records }: { records: RecordItem[] }) {
   const [history, setHistory] = useState<{ labels: string[]; data: number[] } | null>(null);
   const [monthlySavings, setMonthlySavings] = useState(0);
   const [currentTotal, setCurrentTotal] = useState(0);
 
   useEffect(() => {
-    fetch("http://localhost:3333/api/patrimony-history")
+    fetch(`${API_URL}/api/patrimony-history`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setHistory)
       .catch(() => undefined);
-    fetch("http://localhost:3333/api/summary")
+    fetch(`${API_URL}/api/summary`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((s) => {
         setMonthlySavings(s.monthlySavings ?? 0);
@@ -2343,15 +2935,90 @@ function Timeline() {
       .catch(() => undefined);
   }, []);
 
-  // Projeta 6 meses futuros com base na economia mensal real
   const now = new Date();
-  const futureMonths = Array.from({ length: 6 }, (_, i) => {
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  // Agrupa compromissos futuros (parcelas e recorrentes) por mês
+  const futureCommitments = useMemo(() => {
+    // Meses futuros: próximos 6
+    const months: { key: string; label: string; year: number; month: number }[] = [];
+    for (let i = 1; i <= 6; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() + i, 1);
+      months.push({
+        key: `${d.getFullYear()}-${d.getMonth()}`,
+        label: d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }),
+        year: d.getFullYear(),
+        month: d.getMonth(),
+      });
+    }
+
+    const byMonth: Record<string, { items: RecordItem[]; total: number }> = {};
+    for (const m of months) byMonth[m.key] = { items: [], total: 0 };
+
+    for (const r of records) {
+      if (!r.isoDate) continue;
+      const d = new Date(r.isoDate);
+      // Só interessa o que está no futuro (a partir de amanhã)
+      if (d < todayStart) continue;
+      const key = `${d.getFullYear()}-${d.getMonth()}`;
+      if (!byMonth[key]) continue;
+      byMonth[key].items.push(r);
+      // Despesas diminuem o patrimônio; outros tipos (receitas) aumentam
+      byMonth[key].total += r.type === "Despesa" ? -r.amount : r.amount;
+    }
+
+    return months
+      .map((m) => ({ ...m, ...byMonth[m.key] }))
+      .filter((m) => m.items.length > 0);
+  }, [records]);
+
+  // Projeta 6 meses futuros com base na economia mensal + compromissos reais.
+  // Usa a média de poupança dos últimos 3 meses completos (exclui o mês atual
+  // pois ele ainda está em andamento) em vez do snapshot do mês corrente,
+  // que é volátil e pode ser zero no começo do mês.
+  const avgMonthlySavings = useMemo(() => {
+    const today = new Date();
+    const months = Array.from({ length: 3 }, (_, i) => {
+      const d = new Date(today.getFullYear(), today.getMonth() - (i + 1), 1);
+      const end = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+      return { start: d, end };
+    });
+
+    const savingsByMonth = months.map(({ start, end }) => {
+      const monthRecords = records.filter((r) => {
+        if (!r.isoDate) return false;
+        const d = new Date(r.isoDate);
+        return d >= start && d <= end;
+      });
+      const income   = monthRecords.filter((r) => r.type === "Receita").reduce((s, r) => s + r.amount, 0);
+      const expenses = monthRecords.filter((r) => r.type === "Despesa").reduce((s, r) => s + r.amount, 0);
+      return income - expenses;
+    });
+
+    // Só considera meses que tiveram movimentação
+    const activeSavings = savingsByMonth.filter((_, i) => {
+      const d = new Date(today.getFullYear(), today.getMonth() - (i + 1), 1);
+      const end = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+      return records.some((r) => {
+        if (!r.isoDate) return false;
+        const rd = new Date(r.isoDate);
+        return rd >= d && rd <= end;
+      });
+    });
+
+    if (activeSavings.length === 0) return monthlySavings; // fallback para o valor da API
+    return activeSavings.reduce((s, v) => s + v, 0) / activeSavings.length;
+  }, [records, monthlySavings]);
+
+  const futureMonths = useMemo(() => Array.from({ length: 6 }, (_, i) => {
     const d = new Date(now.getFullYear(), now.getMonth() + i + 1, 1);
+    const key = `${d.getFullYear()}-${d.getMonth()}`;
+    const commitmentDelta = futureCommitments.find((m) => m.key === key)?.total ?? 0;
     return {
       label: d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }),
-      value: currentTotal + monthlySavings * (i + 1),
+      value: currentTotal + avgMonthlySavings * (i + 1) + commitmentDelta,
     };
-  });
+  }), [currentTotal, avgMonthlySavings, futureCommitments]);
 
   const historyRows = history
     ? history.labels.map((label, i) => ({ label, value: history.data[i] }))
@@ -2371,6 +3038,8 @@ function Timeline() {
           </div>
           <CalendarDays color="#bca3ff" />
         </div>
+
+        {/* Histórico real */}
         {historyRows.length > 0 && (
           <>
             <p className="eyebrow" style={{ marginTop: 16, marginBottom: 8 }}>HISTÓRICO REAL</p>
@@ -2389,19 +3058,58 @@ function Timeline() {
             ))}
           </>
         )}
-        <p className="eyebrow" style={{ marginTop: 20, marginBottom: 8 }}>PROJEÇÃO</p>
+
+        {/* Compromissos futuros reais (parcelas e recorrentes já cadastrados) */}
+        {futureCommitments.length > 0 && (
+          <>
+            <p className="eyebrow" style={{ marginTop: 20, marginBottom: 8 }}>COMPROMISSOS FUTUROS</p>
+            {futureCommitments.map((m) => (
+              <div key={m.key} className="timeline-commitment-group">
+                <div className="timeline-commitment-header">
+                  <span className="timeline-commitment-month">{m.label}</span>
+                  <span className={`timeline-commitment-total ${m.total < 0 ? "expense" : "income"}`}>
+                    {m.total < 0 ? "− " : "+ "}{money.format(Math.abs(m.total))}
+                  </span>
+                </div>
+                {m.items.map((r) => (
+                  <div key={r.id} className="timeline-commitment-item">
+                    <span className="timeline-commitment-dot" />
+                    <span className="timeline-commitment-title">{r.title}</span>
+                    <span className="timeline-commitment-cat">{r.category}</span>
+                    <span className={`timeline-commitment-amount ${r.type === "Despesa" ? "expense" : "income"}`}>
+                      {r.type === "Despesa" ? "− " : "+ "}{money.format(r.amount)}
+                      {r.totalInstallments && r.totalInstallments > 1 && (
+                        <em> {r.installment}/{r.totalInstallments}x</em>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ))}
+          </>
+        )}
+
+        {/* Projeção patrimonial futura */}
+        <p className="eyebrow" style={{ marginTop: 20, marginBottom: 8 }}>PROJEÇÃO PATRIMONIAL</p>
         {futureMonths.map((row, i) => (
           <div className="timeline-row" key={`fut-${i}`}>
             <i />
             <div>
               <b>{row.label}</b>
-              <span>Projeção</span>
+              <span>
+                {futureCommitments.some(
+                  (m) => m.label === row.label
+                )
+                  ? "Projeção ajustada com compromissos"
+                  : "Projeção"}
+              </span>
             </div>
             <strong>{money.format(Math.max(0, row.value))}</strong>
-            <small className="up">+ esperado</small>
+            <small className="up">esperado</small>
           </div>
         ))}
-        {monthlySavings <= 0 && (
+
+        {monthlySavings <= 0 && avgMonthlySavings <= 0 && (
           <p style={{ fontSize: 12, color: "#77738b", marginTop: 12 }}>
             Registre receitas e despesas do mês para que a projeção futura seja calculada com sua taxa de economia real.
           </p>
@@ -2628,19 +3336,19 @@ function Achievements() {
   const [goalCount, setGoalCount] = useState(0);
 
   useEffect(() => {
-    fetch("http://localhost:3333/api/summary")
+    fetch(`${API_URL}/api/summary`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((s) => setTotal(s.total ?? 0))
       .catch(() => undefined);
-    fetch("http://localhost:3333/api/transactions")
+    fetch(`${API_URL}/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setTxCount(list.length))
       .catch(() => undefined);
-    fetch("http://localhost:3333/api/assets")
+    fetch(`${API_URL}/api/assets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setAssetCount(list.length))
       .catch(() => undefined);
-    fetch("http://localhost:3333/api/goals")
+    fetch(`${API_URL}/api/goals`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setGoalCount(list.length))
       .catch(() => undefined);
@@ -2685,11 +3393,15 @@ function Profile({
   total,
   goalList,
   assetList,
+  records,
+  summary,
 }: {
   profile: ProfileData;
   total: number;
   goalList: GoalItem[];
   assetList: AssetItem[];
+  records: RecordItem[];
+  summary: Summary | null;
 }) {
   const xpTarget = profile.level * 1000;
   const xpPercent = Math.min(100, Math.round((profile.xp / xpTarget) * 100));
@@ -2701,7 +3413,6 @@ function Profile({
     ? Math.min(100, Math.round((activeGoalCurrent / activeGoal.target) * 100))
     : 0;
 
-  // Título baseado no nível real
   const titleByLevel = (level: number) => {
     if (level >= 20) return "o Lendário";
     if (level >= 15) return "o Mestre";
@@ -2711,20 +3422,19 @@ function Profile({
     return "o Explorador";
   };
 
-  // Conquistas desbloqueadas: mesma lógica do componente Achievements
   const [txCount, setTxCount] = useState(0);
   const [assetCount, setAssetCount] = useState(0);
   const [goalCount, setGoalCount] = useState(0);
   useEffect(() => {
-    fetch("http://localhost:3333/api/transactions")
+    fetch(`${API_URL}/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setTxCount(list.length))
       .catch(() => undefined);
-    fetch("http://localhost:3333/api/assets")
+    fetch(`${API_URL}/api/assets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setAssetCount(list.length))
       .catch(() => undefined);
-    fetch("http://localhost:3333/api/goals")
+    fetch(`${API_URL}/api/goals`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setGoalCount(list.length))
       .catch(() => undefined);
@@ -2733,12 +3443,6 @@ function Profile({
     a.check(total, txCount, assetCount, goalCount),
   ).length;
 
-  // Score financeiro baseado em dados reais:
-  // - base 300
-  // - até +300 pelo patrimônio (escala logarítmica, teto em R$1M)
-  // - até +200 por ter ativos diversificados (≥3 ativos = máximo)
-  // - até +100 por ter metas ativas
-  // - até +100 por nível de XP
   const scorePatrimony = total > 0
     ? Math.round(Math.min(300, (Math.log10(Math.max(1, total)) / Math.log10(1_000_000)) * 300))
     : 0;
@@ -2747,12 +3451,100 @@ function Profile({
   const scoreLevel = Math.min(100, (profile.level - 1) * 10);
   const score = Math.min(999, 300 + scorePatrimony + scoreDiversification + scoreGoals + scoreLevel);
 
+  // ── Taxa de poupança histórica (últimos 6 meses) ──────────────────────────
+  const now = new Date();
+  const savingsHistory = useMemo(() => {
+    const months = Array.from({ length: 6 }, (_, i) => {
+      const d = new Date(now.getFullYear(), now.getMonth() - (5 - i), 1);
+      const end = new Date(d.getFullYear(), d.getMonth() + 1, 0, 23, 59, 59);
+      const label = d.toLocaleDateString("pt-BR", { month: "short" }).replace(".", "");
+      const isCurrentMonth = i === 5;
+      // Limita ao momento atual no mês presente (sem contar parcelas futuras)
+      const effectiveEnd = isCurrentMonth ? new Date() : end;
+
+      const monthRecords = records.filter((r) => {
+        if (!r.isoDate) return isCurrentMonth; // otimistas só contam no mês atual
+        const rd = new Date(r.isoDate);
+        return rd >= d && rd <= effectiveEnd;
+      });
+
+      const income = monthRecords
+        .filter((r) => r.type === "Receita")
+        .reduce((s, r) => s + r.amount, 0);
+      const expenses = monthRecords
+        .filter((r) => r.type === "Despesa")
+        .reduce((s, r) => s + r.amount, 0);
+      const rate = income > 0 ? Math.round(((income - expenses) / income) * 100) : null;
+      return { label: label.charAt(0).toUpperCase() + label.slice(1), income, expenses, rate, isCurrentMonth };
+    });
+    return months;
+  }, [records]);
+
+  // ── Distribuição da carteira por categoria de ativo ───────────────────────
+  const assetDistribution = useMemo(() => {
+    if (assetList.length === 0) return [];
+    const byCategory: Record<string, number> = {};
+    for (const a of assetList) {
+      byCategory[a.category] = (byCategory[a.category] ?? 0) + a.value;
+    }
+    return Object.entries(byCategory)
+      .sort((a, b) => b[1] - a[1])
+      .map(([cat, value], i) => ({
+        cat,
+        value,
+        pct: total > 0 ? Math.round((value / total) * 100) : 0,
+        color: palette[i % palette.length],
+      }));
+  }, [assetList, total]);
+
+  // ── Índice de comprometimento de renda ────────────────────────────────────
+  // % da receita mensal atual comprometida com despesas recorrentes
+  const { commitmentRate, fixedExpenses, monthlyIncome } = useMemo(() => {
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const todayEnd = new Date(now);
+    todayEnd.setHours(23, 59, 59, 999);
+
+    const income = summary?.monthlyIncome ?? records
+      .filter((r) => {
+        if (r.type !== "Receita") return false;
+        if (!r.isoDate) return true;
+        const d = new Date(r.isoDate);
+        return d >= monthStart && d <= todayEnd;
+      })
+      .reduce((s, r) => s + r.amount, 0);
+
+    // Despesas recorrentes do mês atual
+    const fixed = records
+      .filter((r) => {
+        if (r.type !== "Despesa" || !r.recurrent) return false;
+        if (!r.isoDate) return false;
+        const d = new Date(r.isoDate);
+        return d >= monthStart && d <= todayEnd;
+      })
+      .reduce((s, r) => s + r.amount, 0);
+
+    return {
+      commitmentRate: income > 0 ? Math.round((fixed / income) * 100) : 0,
+      fixedExpenses: fixed,
+      monthlyIncome: income,
+    };
+  }, [records, summary]);
+
+  const commitmentLabel =
+    commitmentRate >= 70 ? "Alto — atenção recomendada" :
+    commitmentRate >= 40 ? "Moderado" :
+    commitmentRate > 0  ? "Saudável" : "Sem recorrentes cadastrados";
+  const commitmentTone =
+    commitmentRate >= 70 ? "#fb7185" :
+    commitmentRate >= 40 ? "#fbbf24" : "#34d399";
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 8 }}
       animate={{ opacity: 1, y: 0 }}
       className="workspace"
     >
+      {/* Hero */}
       <section className="profile-hero">
         <div className="big-avatar">{profile.name.charAt(0).toUpperCase()}</div>
         <div>
@@ -2770,6 +3562,8 @@ function Profile({
           <span>Score financeiro</span>
         </div>
       </section>
+
+      {/* Métricas rápidas */}
       <section className="stat-grid">
         <Metric
           label="Patrimônio"
@@ -2800,6 +3594,136 @@ function Profile({
           tone="green"
         />
       </section>
+
+      {/* Taxa de poupança histórica */}
+      <section className="panel profile-panel">
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">HISTÓRICO</p>
+            <h2>Taxa de poupança mensal</h2>
+          </div>
+        </div>
+        <div className="profile-savings-grid">
+          {savingsHistory.map((m) => (
+            <div key={m.label} className={`profile-savings-col${m.isCurrentMonth ? " current" : ""}`}>
+              <div className="profile-savings-bar-wrap">
+                {m.rate !== null && m.rate > 0 ? (
+                  <div
+                    className={`profile-savings-bar${m.rate < 0 ? " negative" : ""}`}
+                    style={{ height: `${Math.min(100, Math.abs(m.rate))}%` }}
+                  />
+                ) : (
+                  <div className="profile-savings-bar-empty" />
+                )}
+              </div>
+              <span className={`profile-savings-rate${m.rate !== null && m.rate < 0 ? " negative" : ""}`}>
+                {m.rate !== null ? `${m.rate}%` : "—"}
+              </span>
+              <span className="profile-savings-label">{m.label}</span>
+            </div>
+          ))}
+        </div>
+        {savingsHistory.every((m) => m.rate === null) && (
+          <p style={{ color: "#77738b", fontSize: 12, textAlign: "center", padding: "12px 0" }}>
+            Registre receitas e despesas para visualizar sua taxa de poupança.
+          </p>
+        )}
+      </section>
+
+      {/* Distribuição da carteira + comprometimento de renda */}
+      <div className="profile-bottom-grid">
+
+        {/* Distribuição por categoria de ativo */}
+        <section className="panel profile-panel">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">CARTEIRA</p>
+              <h2>Distribuição por classe</h2>
+            </div>
+          </div>
+          {assetDistribution.length > 0 ? (
+            <>
+              {/* Barra empilhada */}
+              <div className="profile-dist-bar">
+                {assetDistribution.map((item) => (
+                  <div
+                    key={item.cat}
+                    className="profile-dist-segment"
+                    style={{ width: `${item.pct}%`, background: item.color }}
+                    title={`${item.cat}: ${item.pct}%`}
+                  />
+                ))}
+              </div>
+              {/* Legenda */}
+              <div className="profile-dist-legend">
+                {assetDistribution.map((item) => (
+                  <div key={item.cat} className="profile-dist-item">
+                    <i style={{ background: item.color }} />
+                    <span>{item.cat}</span>
+                    <b>{item.pct}%</b>
+                    <small>{money.format(item.value)}</small>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <p style={{ color: "#77738b", fontSize: 12, padding: "12px 0" }}>
+              Nenhum ativo cadastrado ainda.
+            </p>
+          )}
+        </section>
+
+        {/* Comprometimento de renda */}
+        <section className="panel profile-panel">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">ESTE MÊS</p>
+              <h2>Comprometimento de renda</h2>
+            </div>
+          </div>
+          <div className="profile-commitment">
+            <div className="profile-commitment-ring-wrap">
+              <svg viewBox="0 0 80 80" className="profile-commitment-ring">
+                <circle cx="40" cy="40" r="32" fill="none" stroke="#1f1d28" strokeWidth="8" />
+                <circle
+                  cx="40" cy="40" r="32"
+                  fill="none"
+                  stroke={commitmentTone}
+                  strokeWidth="8"
+                  strokeDasharray={`${(commitmentRate / 100) * 201} 201`}
+                  strokeLinecap="round"
+                  transform="rotate(-90 40 40)"
+                />
+              </svg>
+              <div className="profile-commitment-ring-label">
+                <b style={{ color: commitmentTone }}>{commitmentRate}%</b>
+                <span>fixo</span>
+              </div>
+            </div>
+            <div className="profile-commitment-detail">
+              <p className="profile-commitment-status" style={{ color: commitmentTone }}>
+                {commitmentLabel}
+              </p>
+              <div className="profile-commitment-row">
+                <span>Receita mensal</span>
+                <b>{money.format(monthlyIncome)}</b>
+              </div>
+              <div className="profile-commitment-row">
+                <span>Despesas recorrentes</span>
+                <b style={{ color: "#fb7185" }}>{money.format(fixedExpenses)}</b>
+              </div>
+              <div className="profile-commitment-row">
+                <span>Disponível livre</span>
+                <b style={{ color: "#34d399" }}>{money.format(Math.max(0, monthlyIncome - fixedExpenses))}</b>
+              </div>
+              <p className="profile-commitment-hint">
+                Percentual da receita comprometido com gastos fixos recorrentes cadastrados.
+              </p>
+            </div>
+          </div>
+        </section>
+
+      </div>
     </motion.div>
   );
 }
@@ -2816,7 +3740,7 @@ function SettingsPage({
   useEffect(() => setName(profile.name), [profile.name]);
   const save = async () => {
     try {
-      const response = await fetch("http://localhost:3333/api/profile", {
+      const response = await fetch(`${API_URL}/api/profile`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
@@ -2830,7 +3754,7 @@ function SettingsPage({
   };
   const exportBackup = async () => {
     try {
-      const response = await fetch("http://localhost:3333/api/backup");
+      const response = await fetch(`${API_URL}/api/backup`);
       if (!response.ok) throw new Error();
       const data = await response.json();
       const blob = new Blob([JSON.stringify(data, null, 2)], {
@@ -2858,7 +3782,7 @@ function SettingsPage({
       return;
     try {
       const payload = JSON.parse(await file.text());
-      const response = await fetch("http://localhost:3333/api/restore", {
+      const response = await fetch(`${API_URL}/api/restore`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -3176,16 +4100,145 @@ function EditTransactionModal({
 }
 
 // ---------------------------------------------------------------------------
+// Modal de edição de ativo
+// ---------------------------------------------------------------------------
+function EditAssetModal({
+  asset,
+  close,
+  save,
+}: {
+  asset: AssetItem;
+  close: () => void;
+  save: (patch: { name: string; category: string; institution: string; yieldRate: number | null }) => void;
+}) {
+  const assetCategories = ["Tesouro", "CDB", "ETF", "Ações", "FII", "Conta", "Dinheiro", "Outros"];
+  const [name, setName] = useState(asset.name);
+  const [category, setCategory] = useState(asset.category);
+  const [institution, setInstitution] = useState(asset.institution ?? "");
+  const [yieldRate, setYieldRate] = useState(
+    asset.yieldRate != null ? String(asset.yieldRate) : "",
+  );
+  const submit = () => {
+    if (!name.trim()) return;
+    const rate = yieldRate.trim() ? Number(yieldRate.replace(",", ".")) : null;
+    save({ name: name.trim(), category, institution: institution.trim(), yieldRate: rate });
+  };
+  return (
+    <motion.div
+      className="overlay"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+    >
+      <motion.div
+        className="modal"
+        initial={{ scale: 0.96, y: 12 }}
+        animate={{ scale: 1, y: 0 }}
+        exit={{ scale: 0.96, y: 12 }}
+      >
+        <button className="modal-close" onClick={close}><X /></button>
+        <p className="eyebrow">EDITAR ATIVO</p>
+        <h2>Editar investimento</h2>
+        <label>
+          Nome
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Tesouro Selic 2029" autoFocus />
+        </label>
+        <label>
+          Categoria
+          <select value={category} onChange={(e) => setCategory(e.target.value)}>
+            {assetCategories.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </label>
+        <label>
+          Instituição
+          <input value={institution} onChange={(e) => setInstitution(e.target.value)} placeholder="Ex.: Nubank" />
+        </label>
+        <label>
+          Rentabilidade (% a.a.)
+          <input value={yieldRate} onChange={(e) => setYieldRate(e.target.value)} placeholder="Ex.: 12.5" />
+        </label>
+        <button className="save" onClick={submit}>Salvar alterações</button>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Modal de edição de objetivo
+// ---------------------------------------------------------------------------
+function EditGoalModal({
+  goal,
+  close,
+  save,
+}: {
+  goal: GoalItem;
+  close: () => void;
+  save: (patch: { name: string; category: string; target: number; deadline: string | null }) => void;
+}) {
+  const [name, setName] = useState(goal.name);
+  const [category, setCategory] = useState(goal.category);
+  const [target, setTarget] = useState(String(goal.target));
+  const [deadline, setDeadline] = useState(
+    goal.deadline ? goal.deadline.slice(0, 10) : "",
+  );
+  const submit = () => {
+    const value = Number(target.replace(",", "."));
+    if (!name.trim() || !value) return;
+    save({ name: name.trim(), category, target: value, deadline: deadline || null });
+  };
+  return (
+    <motion.div
+      className="overlay"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+    >
+      <motion.div
+        className="modal"
+        initial={{ scale: 0.96, y: 12 }}
+        animate={{ scale: 1, y: 0 }}
+        exit={{ scale: 0.96, y: 12 }}
+      >
+        <button className="modal-close" onClick={close}><X /></button>
+        <p className="eyebrow">EDITAR OBJETIVO</p>
+        <h2>Editar meta</h2>
+        <label>
+          Nome da meta
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Reserva de emergência" autoFocus />
+        </label>
+        <label>
+          Categoria
+          <select value={category} onChange={(e) => setCategory(e.target.value)}>
+            {goalCategories.map((c) => <option key={c}>{c}</option>)}
+          </select>
+        </label>
+        <label>
+          Valor alvo
+          <input value={target} onChange={(e) => setTarget(e.target.value)} placeholder="Ex.: 10000" />
+        </label>
+        <label>
+          Prazo (opcional)
+          <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
+        </label>
+        <button className="save" onClick={submit}>Salvar alterações</button>
+      </motion.div>
+    </motion.div>
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Orçamento por categoria
 // ---------------------------------------------------------------------------
 function BudgetPage({
   budgetList,
   refresh,
   records,
+  showToast,
 }: {
   budgetList: BudgetItem[];
   refresh: () => void;
   records: RecordItem[];
+  showToast?: (message: string) => void;
 }) {
   const { notify } = useDialog();
   const [editingCat, setEditingCat] = useState<string | null>(null);
@@ -3194,22 +4247,36 @@ function BudgetPage({
   // Gastos do mês atual por categoria
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const todayEnd = new Date(now);
+  todayEnd.setHours(23, 59, 59, 999);
   const spentByCategory = useMemo(() => {
     const map: Record<string, number> = {};
     for (const r of records) {
       if (r.type !== "Despesa") continue;
-      // Usa isoDate quando disponível; cai para parsing do formato brasileiro
-      const d = r.isoDate
-        ? new Date(r.isoDate)
-        : new Date(r.date.includes("/")
-          ? r.date.split("/").reverse().join("-")
-          : r.date);
+      // Usa isoDate quando disponível; cai para parsing do formato brasileiro.
+      // Se não houver nenhum formato reconhecível (ex: item otimista sem isoDate),
+      // usa a data atual — o item acabou de ser criado e pertence ao mês corrente.
+      let d: Date;
+      if (r.isoDate) {
+        d = new Date(r.isoDate);
+      } else if (r.date.includes("/")) {
+        d = new Date(r.date.split("/").reverse().join("-"));
+      } else if (r.date === "Agora" || isNaN(new Date(r.date).getTime())) {
+        d = new Date(); // fallback seguro: considera como "agora"
+      } else {
+        d = new Date(r.date);
+      }
       // Só conta despesas do mês atual que já venceram (ignora parcelas futuras)
-      if (isNaN(d.getTime()) || d < monthStart || d > now) continue;
+      if (isNaN(d.getTime()) || d < monthStart || d > todayEnd) continue;
       map[r.category] = (map[r.category] ?? 0) + r.amount;
     }
     return map;
-  }, [records]);
+  }, [records, monthStart.getTime(), todayEnd.getTime()]);
+
+  const projectedByCategory = useMemo(
+    () => calculateMonthForecast(records, budgetList, 0).categoryTotals,
+    [records, budgetList],
+  );
 
   const allCategories = categoriesByType["Despesa"] as string[];
   const budgetMap = useMemo(
@@ -3220,21 +4287,23 @@ function BudgetPage({
   const save = async (cat: string) => {
     const limit = Number(limitValue.replace(",", "."));
     if (!limit || limit <= 0) return;
-    await fetch(`http://localhost:3333/api/budgets/${encodeURIComponent(cat)}`, {
+    await fetch(`${API_URL}/api/budgets/${encodeURIComponent(cat)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ limit }),
     });
     refresh();
+    showToast?.("Limite salvo ✓");
     setEditingCat(null);
     setLimitValue("");
   };
 
   const remove = async (cat: string) => {
-    await fetch(`http://localhost:3333/api/budgets/${encodeURIComponent(cat)}`, {
+    await fetch(`${API_URL}/api/budgets/${encodeURIComponent(cat)}`, {
       method: "DELETE",
     });
     refresh();
+    showToast?.("Limite removido ✓");
   };
 
   return (
@@ -3251,14 +4320,15 @@ function BudgetPage({
           </div>
         </div>
         <p className="budget-hint">
-          Defina um teto de gastos por categoria. A barra fica vermelha ao ultrapassar 80%.
+          Defina um teto por categoria. A barra considera gastos realizados e previstos; fica amarela ao atingir 80% e vermelha ao ultrapassar o limite.
         </p>
         <div className="budget-list">
           {allCategories.map((cat) => {
             const budget = budgetMap[cat];
             const spent = spentByCategory[cat] ?? 0;
-            const pct = budget ? Math.min(100, (spent / budget.limit) * 100) : 0;
-            const over = budget ? spent > budget.limit : false;
+            const projected = Math.max(spent, projectedByCategory[cat] ?? 0);
+            const pct = budget ? Math.min(100, (projected / budget.limit) * 100) : 0;
+            const over = budget ? projected > budget.limit : false;
             const warn = budget ? pct >= 80 : false;
             return (
               <div key={cat} className="budget-row">
@@ -3302,14 +4372,26 @@ function BudgetPage({
                     <button className="delete-button" onClick={() => setEditingCat(null)}><X size={14} /></button>
                   </div>
                 ) : budget ? (
-                  <div className="budget-bar-wrap">
-                    <div
-                      className={"budget-bar" + (over ? " over" : warn ? " warn" : "")}
-                      style={{ width: `${pct}%` }}
-                    />
-                  </div>
+                  <>
+                    <div className="budget-bar-wrap">
+                      <div
+                        className={"budget-bar" + (over ? " over" : warn ? " warn" : "")}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <p className="budget-projection">
+                      Previsto no mês: {money.format(projected)}
+                      {projected > budget.limit
+                        ? ` · ${money.format(projected - budget.limit)} acima do limite`
+                        : ` · ${money.format(budget.limit - projected)} restantes`}
+                    </p>
+                  </>
                 ) : (
-                  <p className="budget-no-limit">Sem limite definido</p>
+                  <p className="budget-no-limit">
+                    {projected > spent
+                      ? `Previsto: ${money.format(projected)} · sem limite definido`
+                      : "Sem limite definido"}
+                  </p>
                 )}
               </div>
             );
