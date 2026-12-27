@@ -425,6 +425,7 @@ app.post("/api/restore", route(async (req, res) => {
                         : asNumber(a.yieldRate),
                     liquidity: a.liquidity || null,
                     createdAt: a.createdAt ? new Date(a.createdAt) : new Date(),
+                    updatedAt: a.updatedAt ? new Date(a.updatedAt) : new Date(),
                 })),
             });
         if (goals.length)
@@ -452,6 +453,10 @@ app.post("/api/restore", route(async (req, res) => {
                     amount: asNumber(t.amount),
                     note: t.note || null,
                     date: t.date ? new Date(t.date) : new Date(),
+                    recurrent: t.recurrent === true || t.recurrent === 1 || false,
+                    installment: t.installment ?? null,
+                    totalInstallments: t.totalInstallments ?? null,
+                    installmentGroup: t.installmentGroup || null,
                     createdAt: t.createdAt ? new Date(t.createdAt) : new Date(),
                 })),
             });
