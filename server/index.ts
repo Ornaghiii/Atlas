@@ -477,7 +477,12 @@ app.get("/api/summary", async (_, res) => {
   type TxItem = (typeof transactions)[number];
   type AssetItem = (typeof assets)[number];
   const now = new Date();
-  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+  // Calcula o início do mês no horário de Brasília (UTC-3).
+  // Converte "agora" para BRT, extrai ano/mês, e cria o início do mês em UTC.
+  const nowBrt = new Date(now.getTime() - 3 * 60 * 60 * 1000);
+  const monthStart = new Date(Date.UTC(nowBrt.getUTCFullYear(), nowBrt.getUTCMonth(), 1) + 3 * 60 * 60 * 1000);
+
   // Limita ao momento atual: parcelas parceladas com datas futuras (mesmo
   // dentro do mês) não entram nos totais — só o que já saiu de verdade.
   const month = transactions.filter(
