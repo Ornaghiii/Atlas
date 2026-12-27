@@ -420,15 +420,12 @@ app.get("/api/patrimony-history", async (_, res) => {
   ]);
 
   const currentTotal = assets.reduce((s, a) => s + a.value, 0);
-
-  // Usa horário de Brasília (UTC-3) para agrupar transações por mês
-  const TZ_OFFSET_MS = -3 * 60 * 60 * 1000;
-  const nowBrt = new Date(new Date().getTime() + TZ_OFFSET_MS);
+  const now = new Date();
 
   // Gera os 5 rótulos (mês atual + 4 anteriores, do mais antigo pro mais novo)
   const months: { year: number; month: number; label: string }[] = [];
   for (let i = 4; i >= 0; i--) {
-    const d = new Date(nowBrt.getFullYear(), nowBrt.getMonth() - i, 1);
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
     const label = d.toLocaleDateString("pt-BR", { month: "long" });
     months.push({
       year: d.getFullYear(),
@@ -440,11 +437,10 @@ app.get("/api/patrimony-history", async (_, res) => {
 
   // Saldo líquido de cada mês (receitas - despesas; aportes não entram aqui
   // pois são transferências internas de patrimônio, não criação de riqueza)
-  // Agrupa por mês usando horário de Brasília (UTC-3)
   const netByMonth: Record<string, number> = {};
   for (const t of transactions) {
-    const dBrt = new Date(new Date(t.date).getTime() + TZ_OFFSET_MS);
-    const key = `${dBrt.getFullYear()}-${dBrt.getMonth()}`;
+    const d = new Date(t.date);
+    const key = `${d.getFullYear()}-${d.getMonth()}`;
     const sign =
       t.type === "Receita"
         ? 1
@@ -487,19 +483,8 @@ app.get("/api/summary", async (_, res) => {
   ]);
   type TxItem = (typeof transactions)[number];
   type AssetItem = (typeof assets)[number];
-
-  // Offset de Brasília: UTC-3 (em milissegundos)
-  const TZ_OFFSET_MS = -3 * 60 * 60 * 1000;
-
-  // "Agora" no horário de Brasília
-  const nowUtc = new Date();
-  const nowBrt = new Date(nowUtc.getTime() + TZ_OFFSET_MS);
-
-  // Início do mês corrente no horário de Brasília, convertido de volta para UTC
-  const monthStartBrt = new Date(nowBrt.getFullYear(), nowBrt.getMonth(), 1);
-  const monthStart = new Date(monthStartBrt.getTime() - TZ_OFFSET_MS);
-  const now = nowUtc;
-
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
   // Limita ao momento atual: parcelas parceladas com datas futuras (mesmo
   // dentro do mês) não entram nos totais — só o que já saiu de verdade.
   const month = transactions.filter(
