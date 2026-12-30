@@ -36,8 +36,20 @@ CREATE UNIQUE INDEX "Profile_userId_key" ON "Profile"("userId");
 
 -- Migra o perfil existente (será atualizado com userId real pelo script de migração)
 INSERT INTO "Profile" ("id", "userId", "name", "level", "xp", "createdAt")
-SELECT gen_random_uuid()::text, 'PENDING_MIGRATION', "name", "level", "xp", "createdAt"
-FROM "Profile_old";
+SELECT
+  'profile-' || CAST(EXTRACT(EPOCH FROM NOW()) AS BIGINT),
+  'PENDING_MIGRATION',
+  COALESCE("name", 'Usuário'),
+  COALESCE("level", 1),
+  COALESCE("xp", 0),
+  COALESCE("createdAt", NOW())
+FROM "Profile_old"
+LIMIT 1;
+
+-- Se não havia perfil, cria um vazio
+INSERT INTO "Profile" ("id", "userId", "name", "level", "xp", "createdAt")
+SELECT 'profile-default', 'PENDING_MIGRATION', 'Usuário', 1, 0, NOW()
+WHERE NOT EXISTS (SELECT 1 FROM "Profile");
 
 DROP TABLE "Profile_old";
 

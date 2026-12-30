@@ -8,16 +8,32 @@ const cors_1 = __importDefault(require("cors"));
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const client_1 = require("@prisma/client");
+const supabase_js_1 = require("@supabase/supabase-js");
 const app = (0, express_1.default)();
 const db = new client_1.PrismaClient();
+// ---------------------------------------------------------------------------
+// Supabase Admin Client — usado para verificar tokens JWT e criar usuários
+// ---------------------------------------------------------------------------
+const supabase = (0, supabase_js_1.createClient)(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 app.use((0, cors_1.default)({
     origin: process.env.CORS_ORIGIN ?? "*",
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
 }));
 app.use(express_1.default.json({ limit: "2mb" }));
 const asNumber = (value) => Number(value ?? 0);
-// --- Sistema de XP ---
-// Regras de ganho de XP por ação:
+async function requireAuth(req, res, next) {
+    const token = req.headers.authorization?.replace("Bearer ", "");
+    if (!token)
+        return res.status(401).json({ error: "Token não fornecido." });
+    const { data, error } = await supabase.auth.getUser(token);
+    if (error || !data.user)
+        return res.status(401).json({ error: "Token inválido ou expirado." });
+    req.userId = data.user.id;
+    next();
+}
+// ---------------------------------------------------------------------------
+// Sistema de XP (por usuário)
+// ---------------------------------------------------------------------------
 const XP_RULES = {
     transaction_receita: 10,
     transaction_despesa: 5,
@@ -26,34 +42,130 @@ const XP_RULES = {
     asset_created: 30,
     goal_created: 25,
 };
-// XP necessário para passar do nível N para N+1: N * 1000 (mesmo cálculo do frontend)
 const xpForLevel = (level) => level * 1000;
-async function grantXp(amount) {
+async function grantXp(userId, amount) {
     const profile = await db.profile.upsert({
-        where: { id: "local-profile" },
-        create: { id: "local-profile" },
+        where: { userId },
+        create: { userId, name: "Usuário" },
         update: {},
     });
     let newXp = profile.xp + amount;
     let newLevel = profile.level;
-    // Verifica level-up (pode subir mais de um nível de uma vez)
     while (newXp >= xpForLevel(newLevel)) {
         newXp -= xpForLevel(newLevel);
         newLevel += 1;
     }
     await db.profile.update({
-        where: { id: "local-profile" },
+        where: { userId },
         data: { xp: newXp, level: newLevel },
     });
 }
 const route = (handler) => (req, res, next) => {
     void handler(req, res, next).catch(next);
 };
+// ---------------------------------------------------------------------------
+// Rotas públicas (sem auth)
+// ---------------------------------------------------------------------------
 app.get("/api/health", (_, res) => res.json({ ok: true }));
-app.get("/api/assets", route(async (_, res) => res.json(await db.asset.findMany({ orderBy: { createdAt: "desc" } }))));
-app.post("/api/assets", route(async (req, res) => {
+// ---------------------------------------------------------------------------
+// Auth — registro e login via Supabase Auth
+// ---------------------------------------------------------------------------
+// Registrar novo usuário (requer email na whitelist)
+app.post("/api/auth/register", route(async (req, res) => {
+    const { email, password, name } = req.body;
+    if (!email || !password || !name) {
+        return res.status(400).json({ error: "Email, senha e nome são obrigatórios." });
+    }
+    // Verifica whitelist
+    const allowed = await db.allowedEmail.findUnique({
+        where: { email: email.toLowerCase().trim() },
+    });
+    if (!allowed) {
+        return res.status(403).json({
+            error: "Este email não está autorizado a criar uma conta no Atlas.",
+        });
+    }
+    // Cria usuário no Supabase Auth
+    const { data, error } = await supabase.auth.admin.createUser({
+        email: email.toLowerCase().trim(),
+        password,
+        email_confirm: true, // confirma automaticamente — sem email de verificação
+    });
+    if (error) {
+        if (error.message.includes("already registered")) {
+            return res.status(409).json({ error: "Este email já possui uma conta." });
+        }
+        return res.status(400).json({ error: error.message });
+    }
+    const userId = data.user.id;
+    // Cria o perfil do usuário no banco
+    await db.profile.upsert({
+        where: { userId },
+        create: { userId, name: String(name).trim() },
+        update: {},
+    });
+    res.status(201).json({ ok: true, userId });
+}));
+// Login — retorna access_token e refresh_token
+app.post("/api/auth/login", route(async (req, res) => {
+    const { email, password } = req.body;
+    if (!email || !password) {
+        return res.status(400).json({ error: "Email e senha são obrigatórios." });
+    }
+    const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.toLowerCase().trim(),
+        password,
+    });
+    if (error) {
+        return res.status(401).json({ error: "Email ou senha incorretos." });
+    }
+    res.json({
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+        expiresAt: data.session.expires_at,
+        user: {
+            id: data.user.id,
+            email: data.user.email,
+        },
+    });
+}));
+// Renovar access token usando refresh token
+app.post("/api/auth/refresh", route(async (req, res) => {
+    const { refreshToken } = req.body;
+    if (!refreshToken) {
+        return res.status(400).json({ error: "refreshToken é obrigatório." });
+    }
+    const { data, error } = await supabase.auth.refreshSession({
+        refresh_token: refreshToken,
+    });
+    if (error || !data.session) {
+        return res.status(401).json({ error: "Refresh token inválido ou expirado." });
+    }
+    res.json({
+        accessToken: data.session.access_token,
+        refreshToken: data.session.refresh_token,
+        expiresAt: data.session.expires_at,
+    });
+}));
+// Dados do usuário atual
+app.get("/api/auth/me", requireAuth, route(async (req, res) => {
+    const profile = await db.profile.findUnique({ where: { userId: req.userId } });
+    if (!profile)
+        return res.status(404).json({ error: "Perfil não encontrado." });
+    res.json(profile);
+}));
+// ---------------------------------------------------------------------------
+// Rotas protegidas — todas exigem token válido
+// ---------------------------------------------------------------------------
+// ── Ativos ──────────────────────────────────────────────────────────────────
+app.get("/api/assets", requireAuth, route(async (req, res) => res.json(await db.asset.findMany({
+    where: { userId: req.userId },
+    orderBy: { createdAt: "desc" },
+}))));
+app.post("/api/assets", requireAuth, route(async (req, res) => {
     const asset = await db.asset.create({
         data: {
+            userId: req.userId,
             name: String(req.body.name),
             category: String(req.body.category),
             institution: req.body.institution || null,
@@ -65,32 +177,45 @@ app.post("/api/assets", route(async (req, res) => {
             liquidity: req.body.liquidity || null,
         },
     });
-    void grantXp(XP_RULES.asset_created);
+    void grantXp(req.userId, XP_RULES.asset_created);
     return res.status(201).json(asset);
 }));
-app.patch("/api/assets/:id", route(async (req, res) => res.json(await db.asset.update({
-    where: { id: String(req.params.id) },
-    data: {
-        ...req.body,
-        value: req.body.value === undefined ? undefined : asNumber(req.body.value),
-        investedValue: req.body.investedValue === undefined
-            ? undefined
-            : asNumber(req.body.investedValue),
-    },
-}))));
-app.delete("/api/assets/:id", route(async (req, res) => {
+app.patch("/api/assets/:id", requireAuth, route(async (req, res) => {
+    const asset = await db.asset.findFirst({
+        where: { id: String(req.params.id), userId: req.userId },
+    });
+    if (!asset)
+        return res.status(404).json({ error: "Ativo não encontrado." });
+    return res.json(await db.asset.update({
+        where: { id: asset.id },
+        data: {
+            ...req.body,
+            userId: undefined, // nunca permite mudar o dono
+            value: req.body.value === undefined ? undefined : asNumber(req.body.value),
+            investedValue: req.body.investedValue === undefined
+                ? undefined
+                : asNumber(req.body.investedValue),
+        },
+    }));
+}));
+app.delete("/api/assets/:id", requireAuth, route(async (req, res) => {
     const result = await db.asset.deleteMany({
-        where: { id: String(req.params.id) },
+        where: { id: String(req.params.id), userId: req.userId },
     });
     if (!result.count)
         return res.status(404).json({ error: "Ativo não encontrado." });
     res.status(204).end();
 }));
-app.get("/api/goals", route(async (_, res) => res.json(await db.goal.findMany({ orderBy: { createdAt: "asc" } }))));
-app.post("/api/goals", route(async (req, res) => {
+// ── Objetivos ────────────────────────────────────────────────────────────────
+app.get("/api/goals", requireAuth, route(async (req, res) => res.json(await db.goal.findMany({
+    where: { userId: req.userId },
+    orderBy: { createdAt: "asc" },
+}))));
+app.post("/api/goals", requireAuth, route(async (req, res) => {
     try {
         const goal = await db.goal.create({
             data: {
+                userId: req.userId,
                 name: String(req.body.name),
                 description: req.body.description || null,
                 category: String(req.body.category),
@@ -101,55 +226,56 @@ app.post("/api/goals", route(async (req, res) => {
                 assetId: req.body.assetId || null,
             },
         });
-        void grantXp(XP_RULES.goal_created);
+        void grantXp(req.userId, XP_RULES.goal_created);
         return res.status(201).json(goal);
     }
     catch (error) {
         if (error.code === "P2002") {
-            return res
-                .status(409)
-                .json({ error: "Esse investimento já está vinculado a outro objetivo." });
+            return res.status(409).json({ error: "Esse investimento já está vinculado a outro objetivo." });
         }
         throw error;
     }
 }));
-app.patch("/api/goals/:id", route(async (req, res) => {
+app.patch("/api/goals/:id", requireAuth, route(async (req, res) => {
     try {
+        const goal = await db.goal.findFirst({
+            where: { id: String(req.params.id), userId: req.userId },
+        });
+        if (!goal)
+            return res.status(404).json({ error: "Objetivo não encontrado." });
         return res.json(await db.goal.update({
-            where: { id: String(req.params.id) },
+            where: { id: goal.id },
             data: {
                 ...req.body,
-                target: req.body.target === undefined
-                    ? undefined
-                    : asNumber(req.body.target),
-                current: req.body.current === undefined
-                    ? undefined
-                    : asNumber(req.body.current),
-                deadline: req.body.deadline
-                    ? new Date(req.body.deadline)
-                    : undefined,
+                userId: undefined,
+                target: req.body.target === undefined ? undefined : asNumber(req.body.target),
+                current: req.body.current === undefined ? undefined : asNumber(req.body.current),
+                deadline: req.body.deadline ? new Date(req.body.deadline) : undefined,
             },
         }));
     }
     catch (error) {
         if (error.code === "P2002") {
-            return res
-                .status(409)
-                .json({ error: "Esse investimento já está vinculado a outro objetivo." });
+            return res.status(409).json({ error: "Esse investimento já está vinculado a outro objetivo." });
         }
         throw error;
     }
 }));
-app.delete("/api/goals/:id", route(async (req, res) => {
+app.delete("/api/goals/:id", requireAuth, route(async (req, res) => {
     const result = await db.goal.deleteMany({
-        where: { id: String(req.params.id) },
+        where: { id: String(req.params.id), userId: req.userId },
     });
     if (!result.count)
         return res.status(404).json({ error: "Objetivo não encontrado." });
     res.status(204).end();
 }));
-app.get("/api/transactions", route(async (_, res) => res.json(await db.transaction.findMany({ orderBy: { date: "desc" } }))));
-app.post("/api/transactions", route(async (req, res) => {
+// ── Transações ───────────────────────────────────────────────────────────────
+app.get("/api/transactions", requireAuth, route(async (req, res) => res.json(await db.transaction.findMany({
+    where: { userId: req.userId },
+    orderBy: { date: "desc" },
+}))));
+app.post("/api/transactions", requireAuth, route(async (req, res) => {
+    const userId = req.userId;
     const type = String(req.body.type);
     const category = String(req.body.category);
     const note = req.body.note || null;
@@ -160,10 +286,7 @@ app.post("/api/transactions", route(async (req, res) => {
         ? Math.max(1, Math.min(60, asNumber(req.body.totalInstallments)))
         : 1;
     const xpKey = `transaction_${type.toLowerCase()}`;
-    // Parcelamento: criar N transações com datas mensais corridas
     if (totalInstallments > 1) {
-        // O `amount` recebido é o valor TOTAL da compra.
-        // Cada parcela vale amount / totalInstallments (arredondado nos centavos).
         const installmentAmount = Math.round((amount / totalInstallments) * 100) / 100;
         const groupId = Math.random().toString(36).slice(2) + Date.now().toString(36);
         const created = await Promise.all(Array.from({ length: totalInstallments }, (_, i) => {
@@ -171,6 +294,7 @@ app.post("/api/transactions", route(async (req, res) => {
             d.setMonth(d.getMonth() + i);
             return db.transaction.create({
                 data: {
+                    userId,
                     type,
                     category,
                     note: note ? `${note} (${i + 1}/${totalInstallments})` : null,
@@ -184,94 +308,94 @@ app.post("/api/transactions", route(async (req, res) => {
             });
         }));
         if (xpKey in XP_RULES)
-            void grantXp(XP_RULES[xpKey]);
+            void grantXp(userId, XP_RULES[xpKey]);
         return res.status(201).json(created[0]);
     }
-    // Transação simples (com ou sem flag recorrente)
     const tx = await db.transaction.create({
-        data: {
-            type,
-            category,
-            note,
-            amount,
-            date: baseDate,
-            recurrent,
-        },
+        data: { userId, type, category, note, amount, date: baseDate, recurrent },
     });
     if (xpKey in XP_RULES)
-        void grantXp(XP_RULES[xpKey]);
+        void grantXp(userId, XP_RULES[xpKey]);
     return res.status(201).json(tx);
 }));
-app.patch("/api/transactions/:id", route(async (req, res) => res.json(await db.transaction.update({
-    where: { id: String(req.params.id) },
-    data: {
-        ...req.body,
-        amount: req.body.amount === undefined
-            ? undefined
-            : asNumber(req.body.amount),
-        date: req.body.date ? new Date(req.body.date) : undefined,
-    },
-}))));
-app.delete("/api/transactions/:id", route(async (req, res) => {
+app.patch("/api/transactions/:id", requireAuth, route(async (req, res) => {
+    const tx = await db.transaction.findFirst({
+        where: { id: String(req.params.id), userId: req.userId },
+    });
+    if (!tx)
+        return res.status(404).json({ error: "Lançamento não encontrado." });
+    return res.json(await db.transaction.update({
+        where: { id: tx.id },
+        data: {
+            ...req.body,
+            userId: undefined,
+            amount: req.body.amount === undefined ? undefined : asNumber(req.body.amount),
+            date: req.body.date ? new Date(req.body.date) : undefined,
+        },
+    }));
+}));
+app.delete("/api/transactions/:id", requireAuth, route(async (req, res) => {
     const result = await db.transaction.deleteMany({
-        where: { id: String(req.params.id) },
+        where: { id: String(req.params.id), userId: req.userId },
     });
     if (!result.count)
         return res.status(404).json({ error: "Lançamento não encontrado." });
     res.status(204).end();
 }));
-app.get("/api/profile", async (_, res) => res.json(await db.profile.upsert({
-    where: { id: "local-profile" },
-    create: { id: "local-profile" },
-    update: {},
-})));
-app.patch("/api/profile", async (req, res) => res.json(await db.profile.upsert({
-    where: { id: "local-profile" },
-    create: { id: "local-profile", ...req.body },
-    update: req.body,
-})));
-// ---------------------------------------------------------------------------
-// Orçamento por categoria
-// ---------------------------------------------------------------------------
-app.get("/api/budgets", route(async (_, res) => res.json(await db.budget.findMany())));
-app.put("/api/budgets/:category", route(async (req, res) => {
+// ── Perfil ───────────────────────────────────────────────────────────────────
+app.get("/api/profile", requireAuth, route(async (req, res) => {
+    const profile = await db.profile.upsert({
+        where: { userId: req.userId },
+        create: { userId: req.userId, name: "Usuário" },
+        update: {},
+    });
+    res.json(profile);
+}));
+app.patch("/api/profile", requireAuth, route(async (req, res) => {
+    const profile = await db.profile.upsert({
+        where: { userId: req.userId },
+        create: { userId: req.userId, ...req.body },
+        update: { name: req.body.name },
+    });
+    res.json(profile);
+}));
+// ── Orçamento ─────────────────────────────────────────────────────────────────
+app.get("/api/budgets", requireAuth, route(async (req, res) => res.json(await db.budget.findMany({ where: { userId: req.userId } }))));
+app.put("/api/budgets/:category", requireAuth, route(async (req, res) => {
     const category = decodeURIComponent(String(req.params.category));
     const limit = asNumber(req.body.limit);
     if (!limit)
         return res.status(400).json({ error: "Limite inválido." });
     const budget = await db.budget.upsert({
-        where: { category },
-        create: { category, limit },
+        where: { userId_category: { userId: req.userId, category } },
+        create: { userId: req.userId, category, limit },
         update: { limit },
     });
     res.json(budget);
 }));
-app.delete("/api/budgets/:category", route(async (req, res) => {
+app.delete("/api/budgets/:category", requireAuth, route(async (req, res) => {
     const category = decodeURIComponent(String(req.params.category));
-    const result = await db.budget.deleteMany({ where: { category } });
+    const result = await db.budget.deleteMany({
+        where: { userId: req.userId, category },
+    });
     if (!result.count)
         return res.status(404).json({ error: "Orçamento não encontrado." });
     res.status(204).end();
 }));
-// ---------------------------------------------------------------------------
-// Lançar recorrentes do mês atual (chamado pelo frontend ao abrir o app)
-// Para cada transação recorrente cujo mês/ano atual ainda não foi lançado,
-// cria uma cópia com a data de hoje.
-// ---------------------------------------------------------------------------
-app.post("/api/transactions/apply-recurrent", route(async (_, res) => {
+// ── Recorrentes ───────────────────────────────────────────────────────────────
+app.post("/api/transactions/apply-recurrent", requireAuth, route(async (req, res) => {
+    const userId = req.userId;
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
     const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
     const recurrents = await db.transaction.findMany({
-        where: { recurrent: true },
+        where: { userId, recurrent: true },
     });
     const thisMonthTxs = await db.transaction.findMany({
-        where: { date: { gte: monthStart, lte: monthEnd } },
+        where: { userId, date: { gte: monthStart, lte: monthEnd } },
     });
     const created = [];
     for (const r of recurrents) {
-        // O próprio lançamento recorrente também conta como ocorrência quando
-        // foi criado neste mês. Ignorá-lo fazia a primeira abertura duplicá-lo.
         const alreadyLaunched = thisMonthTxs.some((t) => t.category === r.category &&
             t.type === r.type &&
             t.amount === r.amount &&
@@ -280,12 +404,13 @@ app.post("/api/transactions/apply-recurrent", route(async (_, res) => {
             const d = new Date(now.getFullYear(), now.getMonth(), new Date(r.date).getDate());
             const newTx = await db.transaction.create({
                 data: {
+                    userId,
                     type: r.type,
                     category: r.category,
                     note: r.note,
                     amount: r.amount,
                     date: d,
-                    recurrent: false, // a cópia não é recorrente em si
+                    recurrent: false,
                 },
             });
             created.push(newTx);
@@ -293,20 +418,15 @@ app.post("/api/transactions/apply-recurrent", route(async (_, res) => {
     }
     res.json({ launched: created.length, items: created });
 }));
-// Rota de histórico patrimonial: reconstrói mês a mês nos últimos 7 meses
-// somando o valor atual dos ativos (snapshot recente) e ajustando pelo
-// fluxo líquido (receitas − despesas − aportes) de cada mês passado.
-// Como o banco não guarda snapshots históricos de ativos, usamos a melhor
-// aproximação possível: patrimônio atual como base e "voltamos no tempo"
-// subtraindo o saldo líquido de cada mês.
-app.get("/api/patrimony-history", async (_, res) => {
+// ── Histórico patrimonial ─────────────────────────────────────────────────────
+app.get("/api/patrimony-history", requireAuth, route(async (req, res) => {
+    const userId = req.userId;
     const [assets, transactions] = await Promise.all([
-        db.asset.findMany(),
-        db.transaction.findMany({ orderBy: { date: "asc" } }),
+        db.asset.findMany({ where: { userId } }),
+        db.transaction.findMany({ where: { userId }, orderBy: { date: "asc" } }),
     ]);
     const currentTotal = assets.reduce((s, a) => s + a.value, 0);
     const now = new Date();
-    // Gera os 5 rótulos (mês atual + 4 anteriores, do mais antigo pro mais novo)
     const months = [];
     for (let i = 4; i >= 0; i--) {
         const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
@@ -314,57 +434,43 @@ app.get("/api/patrimony-history", async (_, res) => {
         months.push({
             year: d.getFullYear(),
             month: d.getMonth(),
-            // Capitaliza a primeira letra: "setembro" → "Setembro"
             label: label.charAt(0).toUpperCase() + label.slice(1),
         });
     }
-    // Saldo líquido de cada mês (receitas - despesas; aportes não entram aqui
-    // pois são transferências internas de patrimônio, não criação de riqueza)
     const netByMonth = {};
     for (const t of transactions) {
         const d = new Date(t.date);
         const key = `${d.getFullYear()}-${d.getMonth()}`;
-        const sign = t.type === "Receita"
-            ? 1
-            : t.type === "Despesa"
-                ? -1
-                : 0; // Aporte e Resgate = movimentação interna
+        const sign = t.type === "Receita" ? 1 : t.type === "Despesa" ? -1 : 0;
         netByMonth[key] = (netByMonth[key] ?? 0) + t.amount * sign;
     }
-    // Reconstrói o histórico partindo do mês atual e voltando.
-    // Para saber o patrimônio no início de um mês M, pegamos o patrimônio
-    // no início do mês M+1 e subtraímos o saldo líquido do próprio mês M
-    // (o que entrou e saiu durante M). Se não houve transações em M, o ponto
-    // é desconhecido e exibimos zero.
     const data = new Array(5).fill(0);
-    data[4] = currentTotal; // mês atual = valor real dos ativos
+    data[4] = currentTotal;
     for (let i = 3; i >= 0; i--) {
-        const m = months[i]; // o próprio mês a reconstruir
+        const m = months[i];
         const key = `${m.year}-${m.month}`;
         if (!(key in netByMonth)) {
-            // Nenhuma transação nesse mês: ponto desconhecido → zero
             data[i] = 0;
         }
         else {
-            const net = netByMonth[key];
-            data[i] = Math.max(0, data[i + 1] - net);
+            data[i] = Math.max(0, data[i + 1] - netByMonth[key]);
         }
     }
     res.json({
         labels: months.map((m) => m.label),
         data: data.map((v) => Math.round(v * 100) / 100),
     });
-});
-app.get("/api/summary", async (_, res) => {
+}));
+// ── Summary ───────────────────────────────────────────────────────────────────
+app.get("/api/summary", requireAuth, route(async (req, res) => {
+    const userId = req.userId;
     const [assets, transactions, goals] = await Promise.all([
-        db.asset.findMany(),
-        db.transaction.findMany(),
-        db.goal.findMany(),
+        db.asset.findMany({ where: { userId } }),
+        db.transaction.findMany({ where: { userId } }),
+        db.goal.findMany({ where: { userId } }),
     ]);
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-    // Limita ao momento atual: parcelas parceladas com datas futuras (mesmo
-    // dentro do mês) não entram nos totais — só o que já saiu de verdade.
     const month = transactions.filter((t) => t.date >= monthStart && t.date <= now);
     const sum = (items) => items.reduce((total, item) => total + item.amount, 0);
     const sumAssets = (items) => items.reduce((total, item) => total + item.value, 0);
@@ -386,16 +492,21 @@ app.get("/api/summary", async (_, res) => {
         totalContributed: sum(transactions.filter((t) => t.type === "Aporte")),
         goals,
     });
-});
-app.get("/api/backup", async (_, res) => res.json({
-    version: 1,
-    exportedAt: new Date().toISOString(),
-    assets: await db.asset.findMany(),
-    goals: await db.goal.findMany(),
-    transactions: await db.transaction.findMany(),
-    profile: await db.profile.findUnique({ where: { id: "local-profile" } }),
 }));
-app.post("/api/restore", route(async (req, res) => {
+// ── Backup e Restore ─────────────────────────────────────────────────────────
+app.get("/api/backup", requireAuth, route(async (req, res) => {
+    const userId = req.userId;
+    res.json({
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        assets: await db.asset.findMany({ where: { userId } }),
+        goals: await db.goal.findMany({ where: { userId } }),
+        transactions: await db.transaction.findMany({ where: { userId } }),
+        profile: await db.profile.findUnique({ where: { userId } }),
+    });
+}));
+app.post("/api/restore", requireAuth, route(async (req, res) => {
+    const userId = req.userId;
     const backup = req.body;
     if (backup.version !== 1 ||
         !Array.isArray(backup.assets) ||
@@ -403,35 +514,32 @@ app.post("/api/restore", route(async (req, res) => {
         !Array.isArray(backup.transactions)) {
         return res.status(400).json({ error: "Arquivo de backup inválido." });
     }
-    const assets = backup.assets;
-    const goals = backup.goals;
-    const transactions = backup.transactions;
     await db.$transaction(async (tx) => {
-        await tx.transaction.deleteMany();
-        await tx.goal.deleteMany();
-        await tx.asset.deleteMany();
-        await tx.profile.deleteMany();
-        if (assets.length)
+        // Remove apenas os dados do usuário autenticado
+        await tx.transaction.deleteMany({ where: { userId } });
+        await tx.goal.deleteMany({ where: { userId } });
+        await tx.asset.deleteMany({ where: { userId } });
+        if (backup.assets.length)
             await tx.asset.createMany({
-                data: assets.map((a) => ({
+                data: backup.assets.map((a) => ({
                     id: String(a.id),
+                    userId,
                     name: String(a.name),
                     category: String(a.category),
                     institution: a.institution || null,
                     value: asNumber(a.value),
                     investedValue: asNumber(a.investedValue ?? a.value),
-                    yieldRate: a.yieldRate === null || a.yieldRate === undefined
-                        ? null
-                        : asNumber(a.yieldRate),
+                    yieldRate: a.yieldRate == null ? null : asNumber(a.yieldRate),
                     liquidity: a.liquidity || null,
                     createdAt: a.createdAt ? new Date(a.createdAt) : new Date(),
                     updatedAt: a.updatedAt ? new Date(a.updatedAt) : new Date(),
                 })),
             });
-        if (goals.length)
+        if (backup.goals.length)
             await tx.goal.createMany({
-                data: goals.map((g) => ({
+                data: backup.goals.map((g) => ({
                     id: String(g.id),
+                    userId,
                     name: String(g.name),
                     description: g.description || null,
                     category: String(g.category),
@@ -444,10 +552,11 @@ app.post("/api/restore", route(async (req, res) => {
                     createdAt: g.createdAt ? new Date(g.createdAt) : new Date(),
                 })),
             });
-        if (transactions.length)
+        if (backup.transactions.length)
             await tx.transaction.createMany({
-                data: transactions.map((t) => ({
+                data: backup.transactions.map((t) => ({
                     id: String(t.id),
+                    userId,
                     type: String(t.type),
                     category: String(t.category),
                     amount: asNumber(t.amount),
@@ -460,27 +569,28 @@ app.post("/api/restore", route(async (req, res) => {
                     createdAt: t.createdAt ? new Date(t.createdAt) : new Date(),
                 })),
             });
-        if (backup.profile)
-            await tx.profile.create({
-                data: {
-                    id: "local-profile",
-                    name: String(backup.profile.name || "Seu nome"),
+        if (backup.profile) {
+            await tx.profile.upsert({
+                where: { userId },
+                create: {
+                    userId,
+                    name: String(backup.profile.name || "Usuário"),
                     level: Number(backup.profile.level || 1),
                     xp: Number(backup.profile.xp || 0),
-                    createdAt: backup.profile.createdAt
-                        ? new Date(backup.profile.createdAt)
-                        : new Date(),
+                },
+                update: {
+                    name: String(backup.profile.name || "Usuário"),
+                    level: Number(backup.profile.level || 1),
+                    xp: Number(backup.profile.xp || 0),
                 },
             });
+        }
     });
     res.json({ ok: true });
 }));
 // ---------------------------------------------------------------------------
 // Inicialização do servidor
 // ---------------------------------------------------------------------------
-// Serve the built frontend in production. When packaged, this compiled
-// file lives at dist-main/server/index.js, two levels below the app
-// root, where the Vite build output (dist/) also lives.
 const distCandidates = [
     path_1.default.join(__dirname, "..", "..", "dist"),
     path_1.default.join(process.cwd(), "dist"),
@@ -494,12 +604,11 @@ app.use((error, _, res, __) => {
     console.error(error);
     res.status(400).json({ error: "Não foi possível concluir esta operação." });
 });
-// Usa a PORT fornecida pelo Railway/ambiente, ou 3333 localmente
 const PORT = Number(process.env.PORT) || 3333;
 const server = app.listen(PORT, () => console.log(`Atlas API rodando na porta ${PORT}`));
 server.on("error", (error) => {
     if (error.code === "EADDRINUSE") {
-        console.error(`A porta ${PORT} já está em uso. Feche o processo anterior e tente novamente.`);
+        console.error(`A porta ${PORT} já está em uso.`);
         process.exit(1);
     }
     throw error;
