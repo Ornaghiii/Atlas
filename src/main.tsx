@@ -1,4 +1,4 @@
-﻿import React, { useContext, useEffect, useMemo, useState } from "react";
+import React, { useContext, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -51,6 +51,62 @@ ChartJS.register(
 );
 
 const API_URL = import.meta.env.VITE_API_URL ?? "http://localhost:3333";
+
+// ---------------------------------------------------------------------------
+// Auth — token storage e fetch autenticado
+// ---------------------------------------------------------------------------
+const TOKEN_KEY = "atlas_access_token";
+const REFRESH_KEY = "atlas_refresh_token";
+const EXPIRES_KEY = "atlas_expires_at";
+
+const authStorage = {
+  getToken: () => localStorage.getItem(TOKEN_KEY),
+  getRefresh: () => localStorage.getItem(REFRESH_KEY),
+  getExpires: () => Number(localStorage.getItem(EXPIRES_KEY) ?? 0),
+  set: (access: string, refresh: string, expiresAt: number) => {
+    localStorage.setItem(TOKEN_KEY, access);
+    localStorage.setItem(REFRESH_KEY, refresh);
+    localStorage.setItem(EXPIRES_KEY, String(expiresAt));
+  },
+  clear: () => {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(REFRESH_KEY);
+    localStorage.removeItem(EXPIRES_KEY);
+  },
+};
+
+// Renova o token silenciosamente se estiver a menos de 5 minutos do vencimento
+async function ensureFreshToken(): Promise<string | null> {
+  const token = authStorage.getToken();
+  const refresh = authStorage.getRefresh();
+  const expires = authStorage.getExpires();
+  if (!token || !refresh) return null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (expires - nowSec > 300) return token; // ainda válido por mais de 5 min
+  // Renova
+  try {
+    const res = await fetch(`${API_URL}/api/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: refresh }),
+    });
+    if (!res.ok) { authStorage.clear(); return null; }
+    const data = await res.json();
+    authStorage.set(data.accessToken, data.refreshToken, data.expiresAt);
+    return data.accessToken;
+  } catch {
+    return token; // usa o atual se falhar a renovação
+  }
+}
+
+// fetch autenticado — injeta o Bearer token em todas as requisições
+async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const token = await ensureFreshToken();
+  const headers = new Headers(init.headers as HeadersInit);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (!headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  return fetch(`${API_URL}${input}`, { ...init, headers });
+}
 
 const currencyFormatter = new Intl.NumberFormat("pt-BR", {
   style: "currency",
@@ -438,8 +494,88 @@ function NotificationsPanel({
 }
 
 // ---------------------------------------------------------------------------
-// Toast de confirmação não-bloqueante
+// Tela de Login
 // ---------------------------------------------------------------------------
+function LoginScreen({ onLogin }: { onLogin: (name: string) => void }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!email || !password) return;
+    setLoading(true);
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim(), password }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(data.error || "Erro ao fazer login.");
+        return;
+      }
+      authStorage.set(data.accessToken, data.refreshToken, data.expiresAt);
+      // Busca o nome do perfil
+      const profileRes = await fetch(`${API_URL}/api/profile`, {
+        headers: { Authorization: `Bearer ${data.accessToken}` },
+      });
+      const profile = profileRes.ok ? await profileRes.json() : null;
+      onLogin(profile?.name ?? "Você");
+    } catch {
+      setError("Não foi possível conectar ao servidor.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      className="login-screen"
+    >
+      <div className="login-card">
+        <div className="login-brand">
+          <div className="brand-mark"><Gem size={18} /></div>
+          <span>atlas</span>
+        </div>
+        <p className="eyebrow">BEM-VINDO DE VOLTA</p>
+        <h2 className="login-title">Entre na sua conta</h2>
+        <form className="login-form" onSubmit={submit}>
+          <label>
+            Email
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="seuemail@exemplo.com"
+              autoFocus
+              disabled={loading}
+            />
+          </label>
+          <label>
+            Senha
+            <input
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="••••••••"
+              disabled={loading}
+            />
+          </label>
+          {error && <p className="login-error">{error}</p>}
+          <button className="save login-btn" type="submit" disabled={loading}>
+            {loading ? "Entrando..." : "Entrar"}
+          </button>
+        </form>
+      </div>
+    </motion.div>
+  );
+}
 function Toast({ message }: { message: string }) {
   return (
     <motion.div
@@ -460,6 +596,31 @@ function App() {
   const [modal, setModal] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [dialogRequest, setDialogRequest] = useState<DialogRequest | null>(null);
+
+  // ── Autenticação ──────────────────────────────────────────────────────────
+  const [authReady, setAuthReady] = useState(false);
+  const [isLoggedIn, setIsLoggedIn] = useState(false);
+
+  useEffect(() => {
+    // Verifica se já há um token válido salvo
+    const token = authStorage.getToken();
+    const expires = authStorage.getExpires();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (token && expires > nowSec) {
+      setIsLoggedIn(true);
+    }
+    setAuthReady(true);
+  }, []);
+
+  const handleLogin = (name: string) => {
+    setIsLoggedIn(true);
+    setProfile((p) => ({ ...p, name }));
+  };
+
+  const handleLogout = () => {
+    authStorage.clear();
+    setIsLoggedIn(false);
+  };
 
   // ── Toast de confirmação não-bloqueante ───────────────────────────────────
   const [toast, setToast] = useState<string | null>(null);
@@ -490,7 +651,7 @@ function App() {
   const [assetList, setAssetList] = useState<AssetItem[]>([]);
   const [goalList, setGoalList] = useState<GoalItem[]>([]);
   useEffect(() => {
-    fetch(`${API_URL}/api/transactions`)
+    apiFetch(`/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((items) => {
         setRecords(
@@ -511,7 +672,7 @@ function App() {
       .catch(() => undefined);
   }, []);
   const refreshSummary = () =>
-    fetch(`${API_URL}/api/summary`)
+    apiFetch(`/api/summary`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setSummary)
       .catch(() => undefined);
@@ -524,7 +685,7 @@ function App() {
   // com os mesmos dados neste mês — é idempotente, pode chamar toda
   // vez que o app abre sem risco de duplicar.
   const refreshTransactions = () =>
-    fetch(`${API_URL}/api/transactions`)
+    apiFetch(`/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((items: any[]) =>
         setRecords(
@@ -545,7 +706,7 @@ function App() {
       .catch(() => undefined);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/transactions/apply-recurrent`, {
+    apiFetch(`/api/transactions/apply-recurrent`, {
       method: "POST",
     })
       .then((r) => (r.ok ? r.json() : Promise.reject()))
@@ -558,7 +719,7 @@ function App() {
       .catch(() => undefined); // silencioso — não quebra se o backend ainda estiver subindo
   }, []);
   const refreshProfile = () =>
-    fetch(`${API_URL}/api/profile`)
+    apiFetch(`/api/profile`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setProfile)
       .catch(() => undefined);
@@ -582,7 +743,7 @@ function App() {
       if (cancelAll) {
         // Cancela a recorrência: PATCH recurrent = false no template
         try {
-          await fetch(`${API_URL}/api/transactions/${id}`, {
+          await apiFetch(`/api/transactions/${id}`, {
             method: "PATCH",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ recurrent: false }),
@@ -660,7 +821,7 @@ function App() {
     totalInstallments?: number;
   }) => {
     try {
-      const response = await fetch(`${API_URL}/api/transactions`, {
+      const response = await apiFetch(`/api/transactions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -718,18 +879,18 @@ function App() {
       );
   }, [records]);
   const refreshGoals = () =>
-    fetch(`${API_URL}/api/goals`)
+    apiFetch(`/api/goals`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setGoalList)
       .catch(() => undefined);
   const refreshAssets = () =>
-    fetch(`${API_URL}/api/assets`)
+    apiFetch(`/api/assets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setAssetList)
       .catch(() => undefined);
   const [budgetList, setBudgetList] = useState<BudgetItem[]>([]);
   const refreshBudgets = () =>
-    fetch(`${API_URL}/api/budgets`)
+    apiFetch(`/api/budgets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setBudgetList)
       .catch(() => undefined);
@@ -741,7 +902,7 @@ function App() {
   const savingsRate = summary?.savingsRate ?? 38;
   const [chartData, setChartData] = useState<{ labels: string[]; data: number[] } | null>(null);
   useEffect(() => {
-    fetch(`${API_URL}/api/patrimony-history`)
+    apiFetch(`/api/patrimony-history`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setChartData)
       .catch(() => undefined);
@@ -789,6 +950,9 @@ function App() {
     () => buildNotifications(goalList, assetList, summary),
     [goalList, assetList, summary],
   );
+
+  if (!authReady) return null; // aguarda verificar localStorage
+  if (!isLoggedIn) return <LoginScreen onLogin={handleLogin} />;
 
   return (
     <DialogContext.Provider value={{ confirmDialog, notify }}>
@@ -887,7 +1051,7 @@ function App() {
         ) : page === "Perfil Financeiro" ? (
           <Profile profile={profile} total={total} goalList={goalList} assetList={assetList} records={records} summary={summary} />
         ) : page === "Configurações" ? (
-          <SettingsPage profile={profile} onSaved={setProfile} />
+          <SettingsPage profile={profile} onSaved={setProfile} onLogout={handleLogout} />
         ) : (
           <Workspace
             page={page}
@@ -1831,7 +1995,7 @@ function AssetPage({
   const save = async () => {
     const amount = Number(value.replace(",", "."));
     if (!name || !Number.isFinite(amount) || amount < 0) return;
-    const response = await fetch(`${API_URL}/api/assets`, {
+    const response = await apiFetch(`/api/assets`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -1853,7 +2017,7 @@ function AssetPage({
   };
   const remove = async (id: string) => {
     if (!(await confirmDialog("Excluir este ativo?"))) return;
-    await fetch(`${API_URL}/api/assets/${id}`, { method: "DELETE" });
+    await apiFetch(`/api/assets/${id}`, { method: "DELETE" });
     refresh();
   };
   const contribute = async (item: AssetItem) => {
@@ -1943,7 +2107,7 @@ function AssetPage({
     item.investedValue > 0 ? (gain(item) / item.investedValue) * 100 : 0;
   const updateAsset = async (patch: { name: string; category: string; institution: string; yieldRate: number | null }) => {
     if (!editingAsset) return;
-    const response = await fetch(`${API_URL}/api/assets/${editingAsset.id}`, {
+    const response = await apiFetch(`/api/assets/${editingAsset.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2256,7 +2420,7 @@ function GoalsPage({
   const save = async () => {
     const value = Number(target.replace(",", "."));
     if (!name || !value) return;
-    const response = await fetch(`${API_URL}/api/goals`, {
+    const response = await apiFetch(`/api/goals`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2285,11 +2449,11 @@ function GoalsPage({
   };
   const remove = async (id: string) => {
     if (!(await confirmDialog("Excluir este objetivo?"))) return;
-    await fetch(`${API_URL}/api/goals/${id}`, { method: "DELETE" });
+    await apiFetch(`/api/goals/${id}`, { method: "DELETE" });
     refresh();
   };
   const updatePriority = async (item: GoalItem, nextPriority: string) => {
-    const response = await fetch(`${API_URL}/api/goals/${item.id}`, {
+    const response = await apiFetch(`/api/goals/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ priority: nextPriority }),
@@ -2297,7 +2461,7 @@ function GoalsPage({
     if (response.ok) refresh();
   };
   const updateLinkedAsset = async (item: GoalItem, nextAssetId: string) => {
-    const response = await fetch(`${API_URL}/api/goals/${item.id}`, {
+    const response = await apiFetch(`/api/goals/${item.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ assetId: nextAssetId || null }),
@@ -2311,7 +2475,7 @@ function GoalsPage({
   };
   const updateGoal = async (patch: { name: string; category: string; target: number; deadline: string | null }) => {
     if (!editingGoal) return;
-    const response = await fetch(`${API_URL}/api/goals/${editingGoal.id}`, {
+    const response = await apiFetch(`/api/goals/${editingGoal.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -2922,11 +3086,11 @@ function Timeline({ records }: { records: RecordItem[] }) {
   const [currentTotal, setCurrentTotal] = useState(0);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/patrimony-history`)
+    apiFetch(`/api/patrimony-history`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then(setHistory)
       .catch(() => undefined);
-    fetch(`${API_URL}/api/summary`)
+    apiFetch(`/api/summary`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((s) => {
         setMonthlySavings(s.monthlySavings ?? 0);
@@ -3336,19 +3500,19 @@ function Achievements() {
   const [goalCount, setGoalCount] = useState(0);
 
   useEffect(() => {
-    fetch(`${API_URL}/api/summary`)
+    apiFetch(`/api/summary`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((s) => setTotal(s.total ?? 0))
       .catch(() => undefined);
-    fetch(`${API_URL}/api/transactions`)
+    apiFetch(`/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setTxCount(list.length))
       .catch(() => undefined);
-    fetch(`${API_URL}/api/assets`)
+    apiFetch(`/api/assets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setAssetCount(list.length))
       .catch(() => undefined);
-    fetch(`${API_URL}/api/goals`)
+    apiFetch(`/api/goals`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setGoalCount(list.length))
       .catch(() => undefined);
@@ -3426,15 +3590,15 @@ function Profile({
   const [assetCount, setAssetCount] = useState(0);
   const [goalCount, setGoalCount] = useState(0);
   useEffect(() => {
-    fetch(`${API_URL}/api/transactions`)
+    apiFetch(`/api/transactions`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setTxCount(list.length))
       .catch(() => undefined);
-    fetch(`${API_URL}/api/assets`)
+    apiFetch(`/api/assets`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setAssetCount(list.length))
       .catch(() => undefined);
-    fetch(`${API_URL}/api/goals`)
+    apiFetch(`/api/goals`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((list: unknown[]) => setGoalCount(list.length))
       .catch(() => undefined);
@@ -3730,9 +3894,11 @@ function Profile({
 function SettingsPage({
   profile,
   onSaved,
+  onLogout,
 }: {
   profile: ProfileData;
   onSaved: (p: ProfileData) => void;
+  onLogout: () => void;
 }) {
   const { confirmDialog, notify } = useDialog();
   const [name, setName] = useState(profile.name);
@@ -3740,7 +3906,7 @@ function SettingsPage({
   useEffect(() => setName(profile.name), [profile.name]);
   const save = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/profile`, {
+      const response = await apiFetch(`/api/profile`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
@@ -3754,7 +3920,7 @@ function SettingsPage({
   };
   const exportBackup = async () => {
     try {
-      const response = await fetch(`${API_URL}/api/backup`);
+      const response = await apiFetch(`/api/backup`);
       if (!response.ok) throw new Error();
       const data = await response.json();
       const blob = new Blob([JSON.stringify(data, null, 2)], {
@@ -3782,7 +3948,7 @@ function SettingsPage({
       return;
     try {
       const payload = JSON.parse(await file.text());
-      const response = await fetch(`${API_URL}/api/restore`, {
+      const response = await apiFetch(`/api/restore`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -3833,6 +3999,14 @@ function SettingsPage({
         </div>
         <button className="save" onClick={save}>
           {saved ? "Salvo ✓" : "Salvar configurações"}
+        </button>
+        <button
+          className="logout-button"
+          onClick={async () => {
+            if (await confirmDialog("Sair da sua conta no Atlas?")) onLogout();
+          }}
+        >
+          Sair da conta
         </button>
       </section>
     </motion.div>
@@ -4287,7 +4461,7 @@ function BudgetPage({
   const save = async (cat: string) => {
     const limit = Number(limitValue.replace(",", "."));
     if (!limit || limit <= 0) return;
-    await fetch(`${API_URL}/api/budgets/${encodeURIComponent(cat)}`, {
+    await apiFetch(`/api/budgets/${encodeURIComponent(cat)}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ limit }),
@@ -4299,7 +4473,7 @@ function BudgetPage({
   };
 
   const remove = async (cat: string) => {
-    await fetch(`${API_URL}/api/budgets/${encodeURIComponent(cat)}`, {
+    await apiFetch(`/api/budgets/${encodeURIComponent(cat)}`, {
       method: "DELETE",
     });
     refresh();

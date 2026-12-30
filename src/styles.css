@@ -1844,6 +1844,81 @@ input {
   line-height: 1.4;
 }
 
+/* ── Tela de Login ───────────────────────────────────────────────────────── */
+.login-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(700px 430px at 70% -10%, #31234d44, transparent),
+    #0b0b10;
+}
+.login-card {
+  width: 100%;
+  max-width: 420px;
+  padding: 40px;
+  background: linear-gradient(135deg, #181720, #111117);
+  border: 1px solid #292733;
+  border-radius: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.login-brand {
+  font-family: "Playfair Display";
+  font-size: 22px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 8px;
+}
+.login-title {
+  font-family: "Playfair Display";
+  font-size: 24px;
+  margin: 0;
+  letter-spacing: -0.5px;
+}
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 4px;
+}
+.login-error {
+  font-size: 12px;
+  color: #fb7185;
+  background: #3b1a2033;
+  border: 1px solid #fb718533;
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 0;
+}
+.login-btn {
+  width: 100%;
+  justify-content: center;
+  margin-top: 4px;
+  font-size: 13px;
+  padding: 13px;
+}
+
+/* ── Botão de logout ─────────────────────────────────────────────────────── */
+.logout-button {
+  width: 100%;
+  padding: 11px;
+  border-radius: 11px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #fb7185;
+  background: #3b1a2033;
+  border: 1px solid #fb718533;
+  margin-top: 8px;
+  transition: background .15s;
+}
+.logout-button:hover {
+  background: #3b1a2066;
+}
+
 /* ── Toast de confirmação ─────────────────────────────────────────────────── */
 .toast {
   position: fixed;
