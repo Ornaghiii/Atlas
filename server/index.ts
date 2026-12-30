@@ -742,15 +742,20 @@ app.post(
       return res.status(400).json({ error: "Arquivo de backup inválido." });
     }
 
+    // Desestrutura após validação — TypeScript já sabe que são arrays aqui
+    const assets = backup.assets as any[];
+    const goals = backup.goals as any[];
+    const transactions = backup.transactions as any[];
+
     await db.$transaction(async (tx) => {
       // Remove apenas os dados do usuário autenticado
       await tx.transaction.deleteMany({ where: { userId } });
       await tx.goal.deleteMany({ where: { userId } });
       await tx.asset.deleteMany({ where: { userId } });
 
-      if (backup.assets.length)
+      if (assets.length)
         await tx.asset.createMany({
-          data: backup.assets.map((a) => ({
+          data: assets.map((a) => ({
             id: String(a.id),
             userId,
             name: String(a.name),
@@ -765,9 +770,9 @@ app.post(
           })),
         });
 
-      if (backup.goals.length)
+      if (goals.length)
         await tx.goal.createMany({
-          data: backup.goals.map((g) => ({
+          data: goals.map((g) => ({
             id: String(g.id),
             userId,
             name: String(g.name),
@@ -783,9 +788,9 @@ app.post(
           })),
         });
 
-      if (backup.transactions.length)
+      if (transactions.length)
         await tx.transaction.createMany({
-          data: backup.transactions.map((t) => ({
+          data: transactions.map((t) => ({
             id: String(t.id),
             userId,
             type: String(t.type),
