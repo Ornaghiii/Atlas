@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "private": true,
   "main": "dist-main/electron/main.js",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "concurrently \"vite\" \"tsx server/index.ts\"",
     "build": "tsc -b && vite build",
