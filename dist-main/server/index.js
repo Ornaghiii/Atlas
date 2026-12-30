@@ -15,6 +15,8 @@ const db = new client_1.PrismaClient();
 // Supabase Admin Client — usado para verificar tokens JWT e criar usuários
 // ---------------------------------------------------------------------------
 const supabase = (0, supabase_js_1.createClient)(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+// Cliente público — usado apenas para signInWithPassword (requer anon key)
+const supabasePublic = (0, supabase_js_1.createClient)(process.env.SUPABASE_URL, process.env.SUPABASE_ANON_KEY);
 app.use((0, cors_1.default)({
     origin: process.env.CORS_ORIGIN ?? "*",
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -112,7 +114,7 @@ app.post("/api/auth/login", route(async (req, res) => {
     if (!email || !password) {
         return res.status(400).json({ error: "Email e senha são obrigatórios." });
     }
-    const { data, error } = await supabase.auth.signInWithPassword({
+    const { data, error } = await supabasePublic.auth.signInWithPassword({
         email: email.toLowerCase().trim(),
         password,
     });
@@ -135,7 +137,7 @@ app.post("/api/auth/refresh", route(async (req, res) => {
     if (!refreshToken) {
         return res.status(400).json({ error: "refreshToken é obrigatório." });
     }
-    const { data, error } = await supabase.auth.refreshSession({
+    const { data, error } = await supabasePublic.auth.refreshSession({
         refresh_token: refreshToken,
     });
     if (error || !data.session) {

@@ -16,6 +16,12 @@ const supabase = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY!, // service role key — nunca expor no frontend
 );
 
+// Cliente público — usado apenas para signInWithPassword (requer anon key)
+const supabasePublic = createClient(
+  process.env.SUPABASE_URL!,
+  process.env.SUPABASE_ANON_KEY!,
+);
+
 app.use(cors({
   origin: process.env.CORS_ORIGIN ?? "*",
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -167,7 +173,7 @@ app.post(
       return res.status(400).json({ error: "Email e senha são obrigatórios." });
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({
+    const { data, error } = await supabasePublic.auth.signInWithPassword({
       email: email.toLowerCase().trim(),
       password,
     });
@@ -197,7 +203,7 @@ app.post(
       return res.status(400).json({ error: "refreshToken é obrigatório." });
     }
 
-    const { data, error } = await supabase.auth.refreshSession({
+    const { data, error } = await supabasePublic.auth.refreshSession({
       refresh_token: refreshToken,
     });
 
