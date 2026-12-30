@@ -9,8 +9,17 @@ datasource db {
   directUrl = env("DIRECT_URL")
 }
 
+// Emails autorizados a criar conta no Atlas.
+// Gerenciado pelo administrador diretamente no banco.
+model AllowedEmail {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  createdAt DateTime @default(now())
+}
+
 model Asset {
   id            String   @id @default(cuid())
+  userId        String
   name          String
   category      String
   institution   String?
@@ -24,43 +33,50 @@ model Asset {
 }
 
 model Goal {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
+  userId      String
   name        String
   description String?
   category    String
-  priority    String   @default("Média")
+  priority    String    @default("Média")
   target      Float
-  current     Float    @default(0)
+  current     Float     @default(0)
   deadline    DateTime?
-  status      String   @default("Ativa")
-  assetId     String?  @unique
-  asset       Asset?   @relation(fields: [assetId], references: [id])
-  createdAt   DateTime @default(now())
+  status      String    @default("Ativa")
+  assetId     String?   @unique
+  asset       Asset?    @relation(fields: [assetId], references: [id])
+  createdAt   DateTime  @default(now())
 }
 
 model Transaction {
-  id          String   @id @default(cuid())
-  type        String
-  category    String
-  amount      Float
-  date        DateTime @default(now())
-  note        String?
-  recurrent   Boolean  @default(false)
-  installment Int?     // número da parcela (1, 2, 3…)
-  totalInstallments Int? // total de parcelas do grupo
-  installmentGroup String? // cuid compartilhado pelas parcelas
-  createdAt   DateTime @default(now())
+  id                String   @id @default(cuid())
+  userId            String
+  type              String
+  category          String
+  amount            Float
+  date              DateTime @default(now())
+  note              String?
+  recurrent         Boolean  @default(false)
+  installment       Int?
+  totalInstallments Int?
+  installmentGroup  String?
+  createdAt         DateTime @default(now())
 }
 
 model Budget {
   id        String   @id @default(cuid())
-  category  String   @unique
+  userId    String
+  category  String
   limit     Float
   createdAt DateTime @default(now())
+
+  // Unicidade por usuário — cada usuário tem seu próprio limite por categoria
+  @@unique([userId, category])
 }
 
 model Profile {
-  id        String   @id @default("local-profile")
+  id        String   @id @default(cuid())
+  userId    String   @unique
   name      String   @default("Seu nome")
   level     Int      @default(1)
   xp        Int      @default(0)
