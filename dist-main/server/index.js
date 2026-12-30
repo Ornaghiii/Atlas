@@ -119,7 +119,6 @@ app.post("/api/auth/login", route(async (req, res) => {
         password,
     });
     if (error) {
-        console.error("[login] Supabase error:", error.message, "| email:", email, "| anon key starts with:", process.env.SUPABASE_ANON_KEY?.slice(0, 20));
         return res.status(401).json({ error: "Email ou senha incorretos." });
     }
     res.json({
